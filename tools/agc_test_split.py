@@ -1,5 +1,4 @@
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -19,7 +18,6 @@ INCLUDE = [
 
 OPEN = {"if": "endif", "foreach": "endforeach", "while": "endwhile", "function": "endfunction", "macro": "endmacro", "block": "endblock"}
 BRANCH = {"elseif", "else"}
-BRACKET = re.compile(r"\[(=*)\[")
 CALL = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
 UNIT = re.compile(r"[a-z][a-z0-9_]*_tests")
 MENTION = re.compile(r"(?<![A-Za-z0-9_{])[a-z][a-z0-9_]*_tests(?![A-Za-z0-9_])")
@@ -80,38 +78,26 @@ def arguments_of(text, position, line):
             line += 1
         if character == '"':
             end = position + 1
-            while end < len(text) and text[end] != '"':
+            while text[end] != '"':
                 if text[end] == "\\":
                     end += 1
-                if end < len(text) and text[end] == "\n":
+                if text[end] == "\n":
                     line += 1
                 end += 1
-            if end >= len(text):
-                raise SplitError(f"line {line + 1}: unterminated quoted argument")
             token = (token or "") + text[position + 1:end]
             position = end + 1
             continue
-        bracket = BRACKET.match(text, position)
+        bracket = re.match(r"\[(=*)\[", text[position:position + 32])
         if bracket and token is None:
-            close = text.find("]" + bracket[1] + "]", position + len(bracket[0]))
-            if close < 0:
-                raise SplitError(f"line {line + 1}: unterminated bracket argument")
+            close = text.index("]" + bracket[1] + "]", position)
             value = text[position + len(bracket[0]):close]
             line += value.count("\n")
-            arguments.append(value.removeprefix("\n"))
+            arguments.append(value)
             position = close + len(bracket[0])
             continue
         if character == "#":
-            comment = BRACKET.match(text, position + 1)
-            if comment:
-                close = text.find("]" + comment[1] + "]", comment.end())
-                if close < 0:
-                    raise SplitError(f"line {line + 1}: unterminated bracket comment")
-                close += len(comment[1]) + 2
-            else:
-                close = text.find("\n", position)
-                if close < 0:
-                    close = len(text)
+            comment = re.match(r"#\[(=*)\[", text[position:position + 32])
+            close = text.index("]" + comment[1] + "]", position) + len(comment[1]) + 2 if comment else text.find("\n", position)
             line += text[position:close].count("\n")
             position = close
             continue
@@ -919,17 +905,10 @@ def main(argv=None):
                              f"resolve: during a rebase or merge stopped on {LISTS}, apply the change's registrations to the "
                              "fragments and stage them")
     args = parser.parse_args(argv)
-    try:
-        root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").removesuffix("\n"))
-        if os.name == "nt" and not root.is_dir():
-            root = (Path.cwd() / git(Path.cwd(), "rev-parse", "--show-cdup").strip()).resolve()
-    except (OSError, subprocess.CalledProcessError) as error:
-        sys.exit(f"not a git repository: {error}")
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
     try:
         {"refactor": command_refactor, "split": command_split, "resolve": command_resolve}[args.command](root)
     except SplitError as error:
-        sys.exit(f"{LISTS}: {error}")
-    except OSError as error:
         sys.exit(f"{LISTS}: {error}")
 
 

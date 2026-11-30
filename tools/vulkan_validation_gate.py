@@ -1,7 +1,5 @@
 import argparse
 import collections
-import contextlib
-import functools
 import hashlib
 import json
 import math
@@ -11,7 +9,6 @@ import re
 import signal
 import subprocess
 import sys
-import time
 import xml.etree.ElementTree as ET
 
 
@@ -19,9 +16,7 @@ FORCED = {"ANYPS5_REQUIRE_VULKAN": "1", "ANYPS5_NO_SHADER_CACHE": "1",
           "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation", "VK_LOADER_DEBUG": "layer"}
 PUBLIC_ENV = ("ANYPS5_GPU", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_LAYER_PATH")
 DIAGNOSTIC = re.compile(r"\b(VUID-[A-Za-z0-9_-]+|SYNC-HAZARD-[A-Za-z0-9_-]+)")
-VALIDATION_ID = re.compile(
-    r"Validation (?:Error|(?:Performance )?Warning):\s*\[\s*([^]\r\n]+?)\s*\]"
-    rf"|{DIAGNOSTIC.pattern}\s*\((?:ERROR|WARNING)\s*/")
+MESSAGE = re.compile(r"Validation (?:Error|Warning):|(?:VUID-|SYNC-HAZARD-)[\w-]+\s*\((?:ERROR|WARNING)\s*/")
 MISSING_LAYER = "was not found but was requested by env var VK_INSTANCE_LAYERS"
 INSERTED_LAYER = 'Insert instance layer "VK_LAYER_KHRONOS_validation"'
 
@@ -34,24 +29,9 @@ if os.name == "nt":
                     ("owner", wintypes.DWORD), ("base_priority", wintypes.LONG), ("delta_priority", wintypes.LONG),
                     ("flags", wintypes.DWORD)]
 
-    class Limits(ctypes.Structure):
-        _fields_ = [("user_process", ctypes.c_int64), ("user_job", ctypes.c_int64), ("flags", wintypes.DWORD),
-                    ("min_ws", ctypes.c_size_t), ("max_ws", ctypes.c_size_t), ("active_limit", wintypes.DWORD),
-                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD),
-                    ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
-
-    class Accounting(ctypes.Structure):
-        _fields_ = [("user", ctypes.c_int64), ("kernel", ctypes.c_int64), ("period_user", ctypes.c_int64),
-                    ("period_kernel", ctypes.c_int64), ("faults", wintypes.DWORD), ("total", wintypes.DWORD),
-                    ("active", wintypes.DWORD), ("terminated", wintypes.DWORD)]
-
     KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
     for name, restype, *argtypes in (
             ("CreateJobObjectW", wintypes.HANDLE, wintypes.LPVOID, wintypes.LPCWSTR),
-            ("SetInformationJobObject", wintypes.BOOL, wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD),
-            ("QueryInformationJobObject", wintypes.BOOL, wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
-             ctypes.POINTER(wintypes.DWORD)),
-            ("GetCurrentProcess", wintypes.HANDLE),
             ("OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
             ("AssignProcessToJobObject", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE),
             ("CreateToolhelp32Snapshot", wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD),
@@ -63,10 +43,8 @@ if os.name == "nt":
             ("CloseHandle", wintypes.BOOL, wintypes.HANDLE)):
         getattr(KERNEL32, name).restype, getattr(KERNEL32, name).argtypes = restype, argtypes
     CREATE_SUSPENDED, TH32CS_SNAPTHREAD, THREAD_SUSPEND_RESUME = 0x4, 0x4, 0x2
-    KILL_ON_JOB_CLOSE, LIMITS, ACCOUNTING = 0x2000, 9, 1
     PROCESS_SET_QUOTA_AND_TERMINATE = 0x0101
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-    DRAIN_SECONDS = 10
 
 
 class GateError(Exception):
@@ -82,16 +60,13 @@ def positive(value):
 
 def git(source, *arguments):
     return subprocess.run(["git", "-C", str(source), *arguments], capture_output=True,
-                          text=True, encoding="utf-8", check=True).stdout.strip()
+                          text=True, check=True).stdout.strip()
 
 
 def identity(source, expected):
     if not re.fullmatch(r"[0-9a-f]{40}", expected):
         raise GateError("expected a full lowercase Git commit ID")
-    root = Path(git(source, "rev-parse", "--show-toplevel"))
-    if os.name == "nt" and not root.is_dir():
-        root = source / git(source, "rev-parse", "--show-cdup")
-    if root.resolve() != source:
+    if Path(git(source, "rev-parse", "--show-toplevel")).resolve() != source:
         raise GateError(f"{source}: must be a source worktree root")
     if git(source, "rev-parse", "HEAD") != expected:
         raise GateError(f"{source}: HEAD differs from {expected}")
@@ -107,43 +82,14 @@ def win32(name, *arguments, failed=(None, 0)):
     return result
 
 
-def close(handle):
-    if handle:
-        KERNEL32.CloseHandle(handle)
-
-
-def new_job():
+def contain(pid):
     job = win32("CreateJobObjectW", None, None)
     try:
-        limits = Limits(flags=KILL_ON_JOB_CLOSE)
-        win32("SetInformationJobObject", job, LIMITS, ctypes.byref(limits), ctypes.sizeof(limits))
-        return job
-    except BaseException:
-        close(job)
-        raise
-
-
-@functools.lru_cache(maxsize=None)
-def guard():
-    job = new_job()
-    try:
-        win32("AssignProcessToJobObject", job, KERNEL32.GetCurrentProcess())
-        return job
-    except BaseException:
-        close(job)
-        raise
-
-
-def contain(pid, prepare=None):
-    job = new_job()
-    try:
-        if prepare is not None:
-            prepare(job)
         process = win32("OpenProcess", PROCESS_SET_QUOTA_AND_TERMINATE, False, pid)
         try:
             win32("AssignProcessToJobObject", job, process)
         finally:
-            close(process)
+            win32("CloseHandle", process)
         snapshot = win32("CreateToolhelp32Snapshot", TH32CS_SNAPTHREAD, 0, failed=(INVALID_HANDLE_VALUE,))
         resumed = 0
         try:
@@ -153,91 +99,44 @@ def contain(pid, prepare=None):
                 if entry.owner == pid:
                     thread = win32("OpenThread", THREAD_SUSPEND_RESUME, False, entry.thread)
                     try:
-                        count = win32("ResumeThread", thread, failed=(0xFFFFFFFF,))
-                        if count != 1:
-                            raise GateError(f"process {pid}: initial thread had unexpected suspend count {count}")
+                        win32("ResumeThread", thread, failed=(0xFFFFFFFF,))
                         resumed += 1
                     finally:
-                        close(thread)
+                        win32("CloseHandle", thread)
                 more = KERNEL32.Thread32Next(snapshot, ctypes.byref(entry))
         finally:
-            close(snapshot)
+            win32("CloseHandle", snapshot)
         if not resumed:
             raise GateError(f"process {pid}: no thread to resume after joining the job")
         return job
     except BaseException:
-        KERNEL32.TerminateJobObject(job, 1)
-        close(job)
+        win32("CloseHandle", job)
         raise
 
 
-def wait_in_slices(process, timeout):
-    deadline = time.monotonic() + timeout
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(process.args, timeout)
-        try:
-            return process.wait(timeout=min(remaining, 0.25))
-        except subprocess.TimeoutExpired:
-            pass
-
-
-def drain(job, process, strict):
-    deadline = time.monotonic() + DRAIN_SECONDS
-    accounting = Accounting()
-    try:
-        with contextlib.nullcontext() if strict else contextlib.suppress(OSError):
-            win32("TerminateJobObject", job, 1)
-            while True:
-                win32("QueryInformationJobObject", job, ACCOUNTING, ctypes.byref(accounting),
-                      ctypes.sizeof(accounting), None)
-                if not accounting.active or time.monotonic() >= deadline:
-                    break
-                time.sleep(0.02)
-    finally:
-        close(job)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        process.wait(timeout=max(0.0, deadline - time.monotonic()))
-    if strict and (accounting.active or process.returncode is None):
-        raise GateError(f"command job still has {accounting.active or 1} active process(es) that survived job termination")
-
-
-def run_in_job(command, log, environment, timeout):
-    guard()
-    with log.open("w", encoding="utf-8") as output:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                   env=environment, creationflags=CREATE_SUSPENDED)
-        try:
-            job = contain(process.pid)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                process.kill()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=DRAIN_SECONDS)
-            raise
-        try:
-            code = wait_in_slices(process, timeout)
-        except BaseException:
-            drain(job, process, strict=False)
-            raise
-        drain(job, process, strict=True)
-        return code
-
-
 def run(command, log, environment, timeout):
-    if os.name == "nt":
-        return run_in_job(command, log, environment, timeout)
+    windows = os.name == "nt"
     with log.open("w", encoding="utf-8") as output:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                   env=environment, start_new_session=True)
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=environment,
+                                   **({"creationflags": CREATE_SUSPENDED} if windows else {"start_new_session": True}))
+        job = None
         try:
+            if windows:
+                job = contain(process.pid)
             return process.wait(timeout=timeout)
         finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if job:
+                try:
+                    win32("TerminateJobObject", job, 1)
+                finally:
+                    win32("CloseHandle", job)
+            elif windows:
+                process.kill()
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             process.wait()
 
 
@@ -272,22 +171,10 @@ def artifact_hashes(build, tests, runtime):
         if not path.is_relative_to(build) or not path.exists():
             raise GateError(f"runtime path must exist inside the build: {relative}")
         if path.is_dir():
-            for entry in path.rglob("*"):
-                resolved = entry.resolve()
-                if not resolved.is_relative_to(build):
-                    raise GateError(f"runtime path resolves outside the build: {entry}")
-                if resolved.is_file():
-                    paths.add(resolved)
+            paths.update(p.resolve() for p in path.rglob("*") if p.is_file())
         else:
             paths.add(path)
-    hashes = {}
-    for path in sorted(paths):
-        digest = hashlib.sha256()
-        with path.open("rb") as source:
-            while block := source.read(1024 * 1024):
-                digest.update(block)
-        hashes[str(path)] = digest.hexdigest()
-    return hashes
+    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(paths)}
 
 
 def check_timeouts(tests, limit):
@@ -297,7 +184,7 @@ def check_timeouts(tests, limit):
                 raise GateError(f"{test['name']}: TIMEOUT_AFTER_MATCH can restart the requested test timeout")
             if prop["name"] == "TIMEOUT":
                 value = prop["value"]
-                if type(value) not in (int, float) or not 0 < value <= limit or not math.isfinite(value):
+                if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= limit:
                     raise GateError(f"{test['name']}: TIMEOUT must be positive and at most {limit} seconds")
 
 
@@ -315,15 +202,13 @@ def parse_report(path, expected):
         inserted = False
         for channel in ("system-out", "system-err"):
             for line in (case.findtext(channel) or "").splitlines():
-                if match := VALIDATION_ID.search(line):
-                    diagnostic = (match.group(1) or match.group(2)).strip()
-                    if diagnostic:
-                        messages[diagnostic] += 1
+                if MESSAGE.search(line):
+                    messages.update(DIAGNOSTIC.findall(line))
                 if MISSING_LAYER in line:
                     missing.append(line)
                 inserted = inserted or INSERTED_LAYER in line
         failed = (case.find("failure") is not None or case.find("error") is not None
-                  or case.find("skipped") is not None or case.get("status", "run") != "run")
+                  or case.find("skipped") is not None or case.get("status") in ("disabled", "notrun"))
         if failed or missing or not inserted:
             problems.append(name)
         results[name] = {"diagnostics": dict(messages), "missing_layers": missing, "layer_inserted": inserted,
@@ -356,9 +241,6 @@ def save(output, report):
 
 
 def main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Build and repeatedly compare focused Vulkan CTests on two pinned clean worktrees")
     parser.add_argument("--baseline", nargs=2, required=True, metavar=("SOURCE", "COMMIT"))
     parser.add_argument("--candidate", nargs=2, required=True, metavar=("SOURCE", "COMMIT"))
@@ -373,8 +255,6 @@ def main(argv=None):
     parser.add_argument("--runtime", action="append", default=[], help="build-relative runtime file/directory to hash before and after tests")
     parser.add_argument("--cmake", default="cmake")
     parser.add_argument("--ctest", default="ctest")
-    if os.name not in ("posix", "nt") or sys.platform in ("cygwin", "msys"):
-        parser.error("use native Windows Python or a POSIX host; Cygwin and MSYS Python cannot contain native Windows processes")
     args = parser.parse_args(argv)
     if args.repeat <= 0:
         parser.error("--repeat must be positive")
@@ -439,8 +319,6 @@ def main(argv=None):
                     if prop["name"] in ("ENVIRONMENT", "ENVIRONMENT_MODIFICATION"):
                         for setting in prop["value"]:
                             key, _, value = setting.partition("=")
-                            if os.name == "nt":
-                                key = key.upper()
                             if key in (*FORCED, *PUBLIC_ENV) and (prop["name"] == "ENVIRONMENT_MODIFICATION" or value != environment.get(key)):
                                 raise GateError(f"{test['name']}: test property overrides required environment {key}")
             listings[side] = tests

@@ -1,31 +1,23 @@
-import {actions, actionsForInput, asciiTrim, canonicalValue, chordButtons, defaults, groups, inputFilename, inputTitleId, mouseValues, typesForAction, wheelValues} from './mapping.js';
+import {actions, defaults, groups, mouseValues, typesForAction, wheelValues} from './mapping.js';
 import {exportableKeys} from './keys.js';
 import {captureKey} from './capture.js';
-import {controllerDestinations, mouseStickTargets, parseIni, sdlControllerButtons, serialize, settings as settingDefinitions, validate, validateSettings} from './validation.js';
+import {parseIni, serialize, validate} from './validation.js';
 import {diagnostic, initialLocale, locales, translate} from './i18n.js';
 import {createDropdown} from './dropdown.js';
 
 const byId = id => document.getElementById(id);
 let entries = [];
 let settings = [];
-let controllerRemaps = [];
-const configurationText = () => serialize(entries, settings, controllerRemaps);
-const settingValue = name => settings.find(setting => setting.name === name)?.value ?? '';
-const snapshot = () => JSON.stringify([
-    entries, settingDefinitions.map(({name}) => settingValue(name)), controllerRemaps
-]);
+const snapshot = () => JSON.stringify([entries, settings]);
 let savedConfiguration = snapshot();
-let replacementRequest = 0;
 let captureTarget;
 let captureButton;
 let selectedGroup = groups[0].name;
 let locale = initialLocale();
 let languageControl;
 const bindingControls = new WeakMap();
-const settingControls = new Map();
 let activeView = ['controls', 'configuration', 'help'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'controls';
 let currentStatus;
-let saveRequest = 0;
 let importReport;
 const dialog = byId('capture-dialog');
 try {
@@ -81,9 +73,7 @@ function renderHelp() {
 function renderImportReport() {
     if (!importReport) return;
     const report = byId('import-report');
-    const heading = element('h2', t(importReport.errors.length ? 'importRejected' : 'importRead'));
-    heading.id = 'import-report-title';
-    report.replaceChildren(heading);
+    report.replaceChildren(element('h2', t(importReport.errors.length ? 'importRejected' : 'importRead')));
     const messages = [...importReport.errors, ...importReport.warnings];
     if (messages.length) {
         const list = element('ul');
@@ -108,8 +98,6 @@ function applyLocale() {
     byId('categories').replaceChildren();
     renderCategories();
     renderHelp();
-    renderControllerRemaps();
-    renderInputSettings();
     render();
     renderImportReport();
     if (currentStatus) setStatus(currentStatus.key, currentStatus.values);
@@ -133,12 +121,7 @@ async function confirmReplacement() {
     const confirmation = byId('replace-dialog');
     confirmation.returnValue = 'cancel';
     return new Promise(resolve => {
-        function finish() {
-            if (confirmation.open) return;
-            confirmation.removeEventListener('close', finish);
-            resolve(confirmation.returnValue === 'discard');
-        }
-        confirmation.addEventListener('close', finish);
+        confirmation.addEventListener('close', () => resolve(confirmation.returnValue === 'discard'), {once: true});
         confirmation.showModal();
     });
 }
@@ -197,59 +180,13 @@ function renderCategories() {
     });
 }
 
-function renderChordControl(entry, label) {
-    const control = element('details', undefined, 'chord-picker');
-    const summary = element('summary');
-    const options = element('div', undefined, 'chord-buttons');
-    const selection = new Set(entry.value.split('+'));
-    const checkboxes = chordButtons.map(name => {
-        const option = element('label');
-        const checkbox = element('input');
-        checkbox.type = 'checkbox';
-        checkbox.value = name;
-        checkbox.checked = selection.has(name);
-        option.append(checkbox, name);
-        options.append(option);
-        return checkbox;
-    });
-    const updateSummary = () => {
-        summary.textContent = entry.value || t('select');
-        summary.setAttribute('aria-label', `${label} (${summary.textContent})`);
-    };
-    options.addEventListener('change', () => {
-        entry.value = checkboxes.filter(checkbox => checkbox.checked).map(checkbox => checkbox.value).join('+');
-        updateSummary();
-        updateOutput();
-    });
-    control.dir = 'ltr';
-    control.append(summary, options);
-    control.addEventListener('toggle', filterActions);
-    updateSummary();
-    return control;
-}
-
-function renderBindingValue(entry, label) {
-    if (entry.type === 'PAD') {
-        bindingControls.delete(entry);
-        return renderChordControl(entry, label);
-    }
-    const control = selectControl(label, valueChoices(entry.type), entry.value);
-    control.element.dir = 'ltr';
-    control.select.addEventListener('change', () => {
-        entry.value = control.select.value;
-        updateOutput();
-    });
-    bindingControls.set(entry, control);
-    return control.element;
-}
-
 function renderBinding(entry, position) {
     const row = element('div', undefined, 'binding');
     const label = t('bindingLabel', {action: entry.action, number: position + 1});
     const type = selectControl(t('typeLabel', {binding: label}), typesForAction(entry.action), entry.type);
-    const valueLabel = t('valueLabel', {binding: label});
-    let value = renderBindingValue(entry, valueLabel);
+    const value = selectControl(t('valueLabel', {binding: label}), valueChoices(entry.type), entry.value);
     type.element.dir = 'ltr';
+    value.element.dir = 'ltr';
     const capture = button(t('capture'), t('captureLabel', {binding: label}), () => {
         captureTarget = entry;
         captureButton = capture;
@@ -261,99 +198,27 @@ function renderBinding(entry, position) {
     const remove = button(t('remove'), t('removeLabel', {binding: label}), () => {
         entries = entries.filter(binding => binding !== entry);
         render();
-        const action = document.querySelector(`[data-action="${entry.action}"]`);
-        const remaining = action.querySelector('.dropdown-trigger') || action.querySelector('.add-binding');
-        (action.hidden ? byId('search') : remaining).focus();
+        const remaining = document.querySelector(`[data-action="${entry.action}"] .dropdown-trigger`);
+        (remaining || document.querySelector(`[data-action="${entry.action}"] .add-binding`)).focus();
     });
     type.select.addEventListener('change', () => {
-        if (entry.type === type.select.value) return;
         entry.type = type.select.value;
         entry.value = '';
-        const next = renderBindingValue(entry, valueLabel);
-        value.replaceWith(next);
-        value = next;
+        value.setChoices([{value: '', label: t('select')}, ...valueChoices(entry.type)]);
+        value.setValue('');
         capture.disabled = entry.type !== 'KEY';
         updateOutput();
     });
-    row.append(type.element, value, capture, remove);
+    value.select.addEventListener('change', () => {
+        entry.value = value.select.value;
+        updateOutput();
+    });
+    row.append(type.element, value.element, capture, remove);
+    bindingControls.set(entry, value);
     return row;
 }
 
-function renderControllerRemaps() {
-    byId('controller-remaps').replaceChildren(...sdlControllerButtons.map(button => {
-        const row = element('label');
-        const source = element('span', `SDLButton:${button}`);
-        source.dir = 'ltr';
-        const select = element('select');
-        for (const destination of ['', ...controllerDestinations]) {
-            const option = element('option', destination || t('noOverride'));
-            option.value = destination;
-            select.append(option);
-        }
-        select.value = controllerRemaps.find(remap => remap.button === button)?.destination || '';
-        select.addEventListener('change', () => {
-            const destination = select.value;
-            const remap = controllerRemaps.find(item => item.button === button);
-            if (!destination) controllerRemaps = controllerRemaps.filter(item => item.button !== button);
-            else if (remap) remap.destination = destination;
-            else controllerRemaps.push({button, destination});
-            updateOutput();
-        });
-        row.append(source, select);
-        return row;
-    }));
-}
-
-function renderInputSettings() {
-    settingControls.clear();
-    byId('input-setting-values').replaceChildren(...settingDefinitions.map(({name, kind, minimum, minimumExclusive, maximum, builtin}) => {
-        const choices = kind === 'stickTarget' ? mouseStickTargets : undefined;
-        const row = element('label');
-        const label = element('span', name);
-        label.id = `setting-${name}-label`;
-        label.dir = 'ltr';
-        const range = minimumExclusive ? `${minimum} < x ≤ ${maximum}` : `${minimum}–${maximum}`;
-        const hint = element('span', [minimum === undefined ? '' : `\u2066${range}\u2069`, builtin === undefined ? '' : t('builtin', {inputs: builtin})].filter(Boolean).join(' · '));
-        hint.className = 'hint';
-        hint.id = `setting-${name}-hint`;
-        const control = element(choices ? 'select' : 'input');
-        const value = settingValue(name);
-        control.dir = 'ltr';
-        control.setAttribute('aria-labelledby', label.id);
-        control.setAttribute('aria-describedby', hint.textContent ? `${hint.id} input-settings-help` : 'input-settings-help');
-        control.setAttribute('aria-errormessage', 'validation');
-        if (choices) {
-            for (const choice of ['', ...choices]) {
-                const option = element('option', choice || t('inheritSetting'));
-                option.value = choice;
-                control.append(option);
-            }
-            control.value = canonicalValue(value, choices) ?? '';
-        } else {
-            control.type = 'text';
-            control.autocomplete = 'off';
-            control.spellcheck = false;
-            control.placeholder = kind === 'padButtons' ? 'R2, L1' : t('inheritSetting');
-            if (kind !== 'padButtons') control.inputMode = kind === 'percent' ? 'numeric' : 'decimal';
-            control.value = value;
-        }
-        control.addEventListener(choices ? 'change' : 'input', () => {
-            const next = asciiTrim(control.value);
-            const current = settings.findIndex(setting => setting.name === name);
-            if (current === -1) {
-                if (next) settings.push({name, value: next});
-            } else if (next) settings[current].value = next;
-            else settings.splice(current, 1);
-            updateOutput();
-        });
-        settingControls.set(name, control);
-        row.append(label, control);
-        if (hint.textContent) row.append(hint);
-        return row;
-    }));
-}
-
-function render(focusEntry) {
+function render() {
     const container = byId('mappings');
     container.replaceChildren();
     for (const group of groups) {
@@ -365,9 +230,10 @@ function render(focusEntry) {
             article.dataset.action = action;
             const heading = element('div', undefined, 'action-heading');
             const add = button(t('add'), t('addLabel', {action}), () => {
-                const entry = {action, type: 'KEY', value: ''};
-                entries.push(entry);
-                render(entry);
+                entries.push({action, type: 'KEY', value: ''});
+                render();
+                const rows = document.querySelectorAll(`[data-action="${action}"] .binding`);
+                rows[rows.length - 1].querySelectorAll('.dropdown-trigger')[1].focus();
             });
             add.className = 'add-binding';
             const title = element('div', undefined, 'action-title');
@@ -389,19 +255,12 @@ function render(focusEntry) {
         }
         container.append(section);
     }
-    bindingControls.get(focusEntry)?.focus();
+    filterActions();
     updateOutput();
 }
 
 function filterActions() {
-    const searchField = byId('search');
-    const search = searchField.value.trim().toLowerCase();
-    const focused = document.activeElement;
-    const focusedAction = focused?.closest('.action');
-    const inputActions = actionsForInput(search, entries);
-    if (focused?.closest('.binding')?.querySelector('[aria-invalid="true"]') || focused?.closest('.chord-picker')?.open) {
-        inputActions.add(focusedAction.dataset.action);
-    }
+    const search = byId('search').value.trim().toLowerCase();
     if (activeView === 'controls') byId('group-title').textContent = search ? t('search') : groupLabel(selectedGroup);
     for (const category of byId('categories').children) {
         category.setAttribute('aria-pressed', String(!search && category.dataset.group === selectedGroup));
@@ -410,8 +269,7 @@ function filterActions() {
     for (const section of document.querySelectorAll('.group')) {
         let matches = 0;
         for (const action of section.querySelectorAll('.action')) {
-            const label = `${section.dataset.group} ${groupLabel(section.dataset.group)} ${action.dataset.action}`.toLowerCase();
-            action.hidden = search ? !label.includes(search) && !inputActions.has(action.dataset.action) : section.dataset.group !== selectedGroup;
+            action.hidden = search ? !`${section.dataset.group} ${groupLabel(section.dataset.group)} ${action.dataset.action}`.toLowerCase().includes(search) : section.dataset.group !== selectedGroup;
             if (!action.hidden) matches++;
         }
         section.hidden = matches === 0;
@@ -424,25 +282,18 @@ function filterActions() {
         byId('mappings').append(empty);
     }
     empty.hidden = visible !== 0;
-    if (focusedAction?.hidden) searchField.focus({preventScroll: true});
 }
 
 function updateOutput() {
     const result = validate(entries);
-    const settingErrors = validateSettings(settings).errors;
-    const valid = result.errors.length === 0 && settingErrors.length === 0;
-    byId('preview').value = valid ? configurationText() : '';
+    const valid = result.errors.length === 0;
+    byId('preview').value = valid ? serialize(entries, settings) : '';
     byId('count').textContent = `${new Set(result.bindings.map(binding => binding.action)).size} / ${actions.length}`;
-    const titleId = byId('profile-title-id');
-    const filename = inputFilename(titleId.value);
-    titleId.setAttribute('aria-invalid', String(filename === undefined));
-    byId('profile-title-id-error').hidden = filename !== undefined;
-    byId('preview-name').textContent = filename ?? t('configuration');
-    byId('download').disabled = !valid || filename === undefined;
+    byId('download').disabled = !valid;
     byId('copy').disabled = !valid;
     const report = byId('validation');
     report.replaceChildren();
-    for (const [name, messages] of [['error', [...result.errors, ...settingErrors]], ['warning', result.warnings]]) {
+    for (const [name, messages] of [['error', result.errors], ['warning', result.warnings]]) {
         if (!messages.length) continue;
         const list = element('ul', undefined, name);
         for (const item of messages) list.append(element('li', diagnostic(locale, item.message)));
@@ -454,9 +305,6 @@ function updateOutput() {
         const invalid = result.errors.some(error => entries[error.index] === renderedEntries[index]);
         for (const control of row.querySelectorAll('.dropdown-trigger')) control.setAttribute('aria-invalid', String(invalid));
     });
-    const invalidSettings = new Set(settingErrors.map(error => settings[error.index].name));
-    for (const [name, control] of settingControls) control.setAttribute('aria-invalid', String(invalidSettings.has(name)));
-    filterActions();
 }
 
 function cancelCapture(message) {
@@ -497,20 +345,13 @@ window.addEventListener('keydown', event => {
 }, true);
 
 byId('search').addEventListener('input', filterActions);
-byId('profile-title-id').addEventListener('input', updateOutput);
 byId('reset').addEventListener('click', async () => {
-    const request = ++replacementRequest;
-    if (!await confirmReplacement() || request !== replacementRequest) return;
+    if (!await confirmReplacement()) return;
     entries = [];
     settings = [];
-    controllerRemaps = [];
     savedConfiguration = snapshot();
     importReport = undefined;
-    saveRequest++;
     byId('import-report').hidden = true;
-    byId('profile-title-id').value = '';
-    renderControllerRemaps();
-    renderInputSettings();
     render();
     setStatus('resetDone');
 });
@@ -519,71 +360,48 @@ byId('file').addEventListener('change', async event => {
     const file = event.target.files[0];
     if (!file) return;
     event.target.value = '';
-    const request = ++replacementRequest;
     try {
         if (file.size > 1024 * 1024) throw new Error(t('fileTooLarge'));
-        const bytes = await file.arrayBuffer();
-        if (request !== replacementRequest) return;
-        const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+        const text = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer());
         const result = parseIni(text);
         const report = byId('import-report');
+        importReport = result;
+        renderImportReport();
         if (result.errors.length) {
-            importReport = result;
-            saveRequest++;
-            renderImportReport();
             report.focus();
             return;
         }
-        if (!await confirmReplacement() || request !== replacementRequest) return;
-        importReport = result;
-        saveRequest++;
-        renderImportReport();
-        const titleId = inputTitleId(file.name);
-        if (titleId !== undefined) byId('profile-title-id').value = titleId;
+        if (!await confirmReplacement()) return;
         entries = result.entries;
         settings = result.settings;
-        controllerRemaps = result.controllerRemaps;
         savedConfiguration = snapshot();
-        renderControllerRemaps();
-        renderInputSettings();
         render();
         setStatus('imported', {name: file.name});
     } catch (error) {
-        if (request !== replacementRequest) return;
-        saveRequest++;
         setStatus('importFailed', {message: error instanceof TypeError ? t('invalidUtf8') : diagnostic(locale, error.message)});
     }
 });
 byId('download').addEventListener('click', () => {
-    const content = configurationText();
+    const content = serialize(entries, settings);
     const url = URL.createObjectURL(new Blob([content], {type: 'text/plain;charset=utf-8'}));
     const link = element('a');
-    const filename = inputFilename(byId('profile-title-id').value);
-    if (filename === undefined) {
-        URL.revokeObjectURL(url);
-        return;
-    }
     link.href = url;
-    link.download = filename;
+    link.download = 'anyps5-input.ini';
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     savedConfiguration = snapshot();
-    saveRequest++;
     setStatus('downloaded');
 });
 byId('copy').addEventListener('click', async () => {
-    const request = ++saveRequest;
     try {
-        const content = configurationText();
+        const content = serialize(entries, settings);
         const copiedConfiguration = snapshot();
         await navigator.clipboard.writeText(content);
-        if (request !== saveRequest) return;
         savedConfiguration = copiedConfiguration;
         setStatus('copied');
     } catch {
-        if (request !== saveRequest) return;
         byId('preview').focus();
         byId('preview').select();
         setStatus('clipboardFailed');

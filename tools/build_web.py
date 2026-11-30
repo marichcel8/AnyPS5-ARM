@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 import urllib.request
 import zipfile
 
@@ -61,13 +60,9 @@ def release_web_files(revision):
 
 def copy_sources(output):
     source = ROOT / "demo/web"
-    files = [file for file in source.iterdir() if file.is_file()]
-    names = {file.name for file in files}
-    for file in output.iterdir():
-        if file.name not in names and not file.is_dir():
-            file.unlink()
-    for file in files:
-        shutil.copy2(file, output / file.name)
+    for file in source.iterdir():
+        if file.is_file():
+            shutil.copy2(file, output / file.name)
     (output / ".nojekyll").touch()
 
 
@@ -114,18 +109,9 @@ def library_assets(release):
     return assets
 
 
-def unique_release_fields(pairs):
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError(f"Invalid release metadata: duplicate JSON field {key!r}")
-        fields[key] = value
-    return fields
-
-
 def load_release(response):
     try:
-        return json.load(response, object_pairs_hook=unique_release_fields)
+        return json.load(response)
     except RecursionError as error:
         raise ValueError(f"Invalid release metadata: {error}") from error
 
@@ -207,17 +193,6 @@ def publish_libraries(output, release=None):
     print(f"Published library assets from {tag}")
 
 
-def rename(source, target):
-    deadline = time.monotonic() + 1
-    while True:
-        try:
-            return source.rename(target)
-        except PermissionError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
-
-
 def publish_release(output):
     with request("https://api.github.com/repos/boykopovar/AnyPS5/releases/latest") as response:
         release = load_release(response)
@@ -278,13 +253,13 @@ def publish_release(output):
         (staging / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (staging / ".nojekyll").touch()
         if output.exists():
-            rename(output, previous)
+            output.rename(previous)
         try:
-            rename(staging, output)
+            staging.rename(output)
         except OSError:
             if previous.exists():
                 try:
-                    rename(previous, output)
+                    previous.rename(output)
                 except OSError as error:
                     raise RuntimeError(f"Could not restore release output. Previous site is preserved at {previous}") from error
             raise

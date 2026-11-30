@@ -2,13 +2,11 @@ import argparse
 import errno
 import hashlib
 import json
-import math
 import os
 import re
 import shlex
 import subprocess
 import sys
-import threading
 import tomllib
 from collections import Counter
 from datetime import date
@@ -54,28 +52,11 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def file_signature(path):
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
-def cached_sha256(path, cache):
-    signature = file_signature(path)
-    previous = cache.get(path)
-    if previous is not None and previous[0] == signature:
-        return previous[1]
-    digest = sha256(path)
-    if file_signature(path) != signature:
-        raise ValueError(f"{path}: file changed during hashing")
-    cache[path] = (signature, digest)
-    return digest
-
-
 def command_line(arguments):
     return subprocess.list2cmdline(arguments) if os.name == "nt" else shlex.join(arguments)
 
 
-def conversion_arguments(args, patch):
+def conversion_options(args, patch):
     options = ["--patches", str(patch)]
     if args.skip_sce_module:
         options.append("--skip-sce-module")
@@ -85,33 +66,11 @@ def conversion_arguments(args, patch):
         options.extend(("--module-dir", module_dir))
     for executable in args.executable:
         options.extend(("--executable", executable))
-    return options
+    return command_line(options)
 
 
-def conversion_options(args, patch):
-    return command_line(conversion_arguments(args, patch))
-
-
-def unique_json_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key {key!r}")
-        result[key] = value
-    return result
-
-
-
-def finite_json_number(value):
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"non-finite JSON number: {value}")
-    return number
-
-
-def read_catalog(directory, object_pairs_hook=None, *, strict_numbers=False):
-    options = {"parse_constant": finite_json_number, "parse_float": finite_json_number} if strict_numbers else {}
-    data = json.loads(confined(directory, "index.json").read_text(encoding="utf-8-sig"), object_pairs_hook=object_pairs_hook, **options)
+def read_catalog(directory, object_pairs_hook=None):
+    data = json.loads(confined(directory, "index.json").read_text(encoding="utf-8"), object_pairs_hook=object_pairs_hook)
     if not isinstance(data, dict) or set(data) != {"format", "entries"} or type(data["format"]) is not int or data["format"] != 1 or not isinstance(data["entries"], list):
         raise ValueError("catalog must have format 1 and an entries array")
     return data["entries"]
@@ -119,7 +78,7 @@ def read_catalog(directory, object_pairs_hook=None, *, strict_numbers=False):
 
 def load_catalog(directory, title, version):
     entries = []
-    for number, entry in enumerate(read_catalog(directory, object_pairs_hook=unique_json_keys, strict_numbers=True), 1):
+    for number, entry in enumerate(read_catalog(directory), 1):
         if not isinstance(entry, dict) or (entry.get("titleId"), entry.get("contentVersion")) != (title, version):
             continue
         entries.append((number, entry))
@@ -206,14 +165,12 @@ def validate_entry(directory, entry):
         raise ValueError("targets must be a nonempty object")
     if any(not isinstance(name, str) or not isinstance(digest, str) or not SHA256.fullmatch(digest) for name, digest in targets.items()):
         raise ValueError("invalid target digest")
-    parsed = tomllib.loads(patch.read_text(encoding="utf-8-sig"))
+    parsed = tomllib.loads(patch.read_text(encoding="utf-8"))
     patches = parsed.get("patch")
     if not isinstance(patches, list) or not patches or any(not isinstance(item, dict) or not isinstance(item.get("target"), str) for item in patches):
         raise ValueError("patch file has no valid targets")
     if set(targets) != {item["target"] for item in patches}:
         raise ValueError("target hashes must cover exactly the patch targets")
-    if type(parsed.get("format")) is not int or parsed["format"] != 1:
-        raise ValueError("patch file must have format 1")
     return patch, {name: digest.lower() for name, digest in targets.items()}, metadata
 
 
@@ -255,24 +212,10 @@ def main(argv=None):
     parser.add_argument("--skip-sce-module", action="store_true", help="skip bundled modules during verification")
     parser.add_argument("--timeout-seconds", type=int, default=120, help="maximum seconds per relinker verification (default: 120)")
     parser.add_argument("--list-verified", action="store_true", help="list every verified catalog entry without choosing one")
-    parser.add_argument("--json", action="store_true", help="emit catalog decisions as JSON")
     args = parser.parse_args(argv)
-    report = {"schemaVersion": 1, "status": "error", "entries": []}
-
-    def emit(*values, **options):
-        if not args.json:
-            print(*values, **options)
-
-    def finish(code, status, error=None):
-        report["status"] = status
-        if error is not None:
-            report["error"] = str(error)
-        if args.json:
-            print(json.dumps(report, sort_keys=True, allow_nan=False))
-        return code
     prefix = "No verified catalog entries" if args.list_verified else "No recommendation"
     try:
-        metadata = json.loads(args.param_json.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_json_keys, parse_constant=finite_json_number, parse_float=finite_json_number)
+        metadata = json.loads(args.param_json.read_text(encoding="utf-8"))
         if not isinstance(metadata, dict):
             raise ValueError("param.json must be an object")
         title = metadata.get("titleId")
@@ -285,8 +228,6 @@ def main(argv=None):
             raise ValueError("--skip-sce-module conflicts with --sce-module-path")
         if args.timeout_seconds <= 0:
             raise ValueError("timeout-seconds must be positive")
-        if args.timeout_seconds > threading.TIMEOUT_MAX:
-            raise ValueError(f"timeout-seconds must be at most {threading.TIMEOUT_MAX:.0f}")
         root = resolve_path(args.sce_module_path or args.input.parent)
         if not root.is_dir():
             raise ValueError("module parent must be a directory")
@@ -294,34 +235,29 @@ def main(argv=None):
             confined(root, executable)
         catalog = resolve_path(args.catalog)
         matches = []
-        hash_cache = {}
         entries = load_catalog(catalog, title, version)
         if not entries:
-            emit(f"{prefix}: no catalog entry for {title} {version}.")
-            return finish(1, "no_match")
+            print(f"{prefix}: no catalog entry for {title} {version}.")
+            return 1
         relinker_errors = False
         for number, entry in entries:
-            record = {"number": number, "patch": entry.get("patch"), "status": "rejected"}
-            report["entries"].append(record)
             label = f"Catalog entry {number} ({entry.get('patch')!r})"
             try:
                 patch, targets, catalog_metadata = validate_entry(catalog, entry)
-            except (OSError, ValueError, RecursionError, tomllib.TOMLDecodeError) as error:
-                record["reason"] = str(error)
-                emit(f"{label}: rejected: {error}")
+            except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+                print(f"{label}: rejected: {error}")
                 continue
             errors = []
             for name, expected in targets.items():
                 try:
                     source = resolve_path(args.input) if name == args.input.name else confined(root, name)
-                    actual = cached_sha256(source, hash_cache)
+                    actual = sha256(source)
                     if actual != expected:
                         errors.append(f"{name}: SHA-256 mismatch ({actual})")
                 except (OSError, ValueError) as error:
                     errors.append(f"{name}: {error}")
             if errors:
-                record["reason"] = "; ".join(errors)
-                emit(f"{label}: rejected: {'; '.join(errors)}")
+                print(f"{label}: rejected: {'; '.join(errors)}")
                 continue
             command = [str(resolve_path(args.relinker)), "--verify-patches", str(patch)]
             if args.skip_sce_module:
@@ -337,33 +273,25 @@ def main(argv=None):
                 result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                         timeout=args.timeout_seconds)
             except subprocess.TimeoutExpired:
-                record["reason"] = "verification_timeout"
-                emit(f"{label}: rejected: relinker verification exceeded {args.timeout_seconds} seconds")
+                print(f"{label}: rejected: relinker verification exceeded {args.timeout_seconds} seconds")
                 continue
             summary = VERIFY_SUMMARY.search(result.stdout)
             verified = tuple(map(int, summary.groups())) if summary else None
-            record["verification"] = {"exit_code": result.returncode, "summary": verified,
-                                      "stdout": result.stdout, "stderr": result.stderr}
             if result.returncode:
                 detail = (result.stdout + result.stderr).strip()
                 if result.returncode == 1 and verified and verified[3] > 0:
-                    record["reason"] = "verification_mismatch"
-                    emit(f"{label}: rejected by relinker: {detail}")
+                    print(f"{label}: rejected by relinker: {detail}")
                     continue
                 if result.returncode == 2:
-                    record["reason"] = "relinker_error"
-                    emit(f"{label}: relinker error (exit 2): {detail}")
+                    print(f"{label}: relinker error (exit 2): {detail}")
                     relinker_errors = True
                     continue
                 raise ValueError(f"{label}: relinker error (exit {result.returncode}): {detail}")
             if not verified:
                 raise ValueError(f"{label}: relinker produced no verification summary")
             if verified[0] == 0 or verified[1] != verified[0] or verified[2] or verified[3]:
-                record["reason"] = "verification_unconfirmed"
-                emit(f"{label}: rejected: relinker did not confirm every patch")
+                print(f"{label}: rejected: relinker did not confirm every patch")
                 continue
-            record.update(status="verified", targets=targets, metadata=catalog_metadata,
-                          conversion_options=conversion_arguments(args, patch))
             matches.append((number, entry, patch, targets, catalog_metadata))
         id_counts = Counter(catalog_metadata["id"] for _, _, _, _, catalog_metadata in matches if "id" in catalog_metadata)
         if any(count > 1 for count in id_counts.values()):
@@ -372,45 +300,39 @@ def main(argv=None):
                 number, entry, patch, targets, catalog_metadata = match
                 identifier = catalog_metadata.get("id")
                 if identifier is not None and id_counts[identifier] > 1:
-                    record = next(record for record in report["entries"] if record["number"] == number)
-                    record.pop("conversion_options", None)
-                    record.update(status="rejected", reason=f"duplicate verified id {identifier!r}")
-                    emit(f"Catalog entry {number} ({entry['patch']!r}): rejected: duplicate verified id {identifier!r}")
+                    print(f"Catalog entry {number} ({entry['patch']!r}): rejected: duplicate verified id {identifier!r}")
                 else:
                     unique.append(match)
             matches = unique
         if args.list_verified and matches:
-            emit(f"Verified catalog entries: {len(matches)}")
-            emit("Choose one patch file; listed entries are not combined.")
+            print(f"Verified catalog entries: {len(matches)}")
+            print("Choose one patch file; listed entries are not combined.")
             for number, entry, patch, targets, catalog_metadata in matches:
-                emit(f"Catalog entry {number}: {patch}")
-                if not args.json:
-                    print_metadata(catalog_metadata)
+                print(f"Catalog entry {number}: {patch}")
+                print_metadata(catalog_metadata)
                 for name, digest in targets.items():
-                    emit(f"  {name} SHA-256 {digest}")
-                emit(f"Use these options when converting:\n  {conversion_options(args, patch)}")
-            return finish(0, "verified_list")
+                    print(f"  {name} SHA-256 {digest}")
+                print(f"Use these options when converting:\n  {conversion_options(args, patch)}")
+            return 0
         if len(matches) == 1:
             number, entry, patch, targets, catalog_metadata = matches[0]
-            emit(f"Recommended: {patch} (catalog entry {number})")
-            if not args.json:
-                print_metadata(catalog_metadata)
+            print(f"Recommended: {patch} (catalog entry {number})")
+            print_metadata(catalog_metadata)
             for name, digest in targets.items():
-                emit(f"  {name} SHA-256 {digest}")
-            emit(f"Use these options when converting:\n  {conversion_options(args, patch)}")
-            report["recommended_entry"] = number
-            return finish(0, "recommended")
+                print(f"  {name} SHA-256 {digest}")
+            print(f"Use these options when converting:\n  {conversion_options(args, patch)}")
+            return 0
         if len(matches) > 1:
-            emit("No recommendation: multiple verified catalog entries match; use --list-verified to see them.")
-            return finish(1, "multiple_matches")
+            print("No recommendation: multiple verified catalog entries match; use --list-verified to see them.")
+            return 1
         if relinker_errors:
-            emit(f"{prefix}: relinker errors occurred; see catalog entries above.", file=sys.stderr)
-            return finish(2, "error", "relinker errors occurred")
-        emit(f"{prefix}: no catalog entry passed all checks.")
-        return finish(1, "rejected")
-    except (OSError, ValueError, RecursionError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
-        emit(f"Patch advisor: {error}", file=sys.stderr)
-        return finish(2, "error", error)
+            print(f"{prefix}: relinker errors occurred; see catalog entries above.", file=sys.stderr)
+            return 2
+        print(f"{prefix}: no catalog entry passed all checks.")
+        return 1
+    except (OSError, ValueError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+        print(f"Patch advisor: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

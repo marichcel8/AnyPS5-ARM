@@ -1,16 +1,14 @@
-import { translate } from "./i18n.mjs";
-
 const LOG_TAIL = 150;
 
-export function failureReport({ message, phase, input, target, release, log, locale = "en" }) {
+export function failureReport({ message, phase, input, target, release, log }) {
   const context = [];
-  if (phase) context.push(translate(locale, "reportPhase", { phase }));
-  if (input) context.push(translate(locale, "reportInput", { input }));
-  if (target) context.push(translate(locale, "reportTarget", { target }));
-  if (release?.tag) context.push(translate(locale, "reportLibraries", { tag: release.tag }));
+  if (phase) context.push(`Phase: ${phase}`);
+  if (input) context.push(`Input: ${input}`);
+  if (target) context.push(`Target: ${target}`);
+  if (release?.tag) context.push(`Libraries: ${release.tag}`);
   const tail = (log ?? []).slice(-LOG_TAIL);
   const sections = [String(message)];
   if (context.length) sections.push(context.join("\n"));
-  if (tail.length) sections.push(translate(locale, "reportLog", { count: tail.length, log: tail.join("\n") }));
+  if (tail.length) sections.push(`Conversion log (last ${tail.length} lines):\n${tail.join("\n")}`);
   return sections.join("\n\n");
 }
