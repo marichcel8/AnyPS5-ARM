@@ -160,6 +160,7 @@ struct PathSegment {
     };
     std::uint8_t index{0};
     std::uint8_t padding[3];
+    PathSegment() : empty(0) {}
 };
 
 struct Path {
@@ -170,6 +171,7 @@ struct Path {
     };
     std::uint8_t index{0};
     std::uint8_t padding[7];
+    Path() : empty(0) {}
 };
 
 struct TextIndicatorData {
