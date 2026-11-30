@@ -143,6 +143,10 @@ bool HasNarrowScan(const char* format, const char* conversions) {
     return false;
 }
 
+bool ScansWideInProcess(const char* format) {
+    return HasGuestWideScan(format);
+}
+
 #ifndef _WIN32
 bool HasNarrowCharacterScan(const char* format) {
     return HasNarrowScan(format, "c");
