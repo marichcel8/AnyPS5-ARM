@@ -80,7 +80,8 @@ enum class TextureTransform : std::uint8_t {
     None,
     Repack101111,
     ExpandSnorm2101010,
-    ExpandSint2101010
+    ExpandSint2101010,
+    Rotate1_5_5_5
 };
 
 enum class TextureSwizzle : std::uint8_t { Zero = 0, One = 1, Red = 2, Green = 3, Blue = 4, Alpha = 5 };

@@ -153,7 +153,7 @@ void formatsMatchVulkan() {
         Require(mine->blockCompressed == compressed, "format " + std::to_string(guest) + " block flag differs");
         Require(mine->srgb == IsSrgbTextureFormat(guest), "format " + std::to_string(guest) + " srgb flag differs");
         Require(M::IsRemappedFormat(guest) == IsConvertedTextureFormat(guest), "format " + std::to_string(guest) + " remap differs");
-        Require((mine->transform == M::TextureTransform::Repack101111) == IsRepackedTextureFormat(guest), "format " + std::to_string(guest) + " repack differs");
+        Require((mine->transform == M::TextureTransform::Repack101111 || mine->transform == M::TextureTransform::Rotate1_5_5_5) == IsRepackedTextureFormat(guest), "format " + std::to_string(guest) + " repack differs");
         Require(mine->texelBytes >= mine->guestElementBytes, "format " + std::to_string(guest) + " texel smaller than element");
         Require(M::WriteViewFormat(mine->texelBytes) != M::PixelFormat::Invalid, "format " + std::to_string(guest) + " has no write view");
         Require(!mine->uploadable == (bytes == 12), "format " + std::to_string(guest) + " upload flag");

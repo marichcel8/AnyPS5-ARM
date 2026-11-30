@@ -140,6 +140,7 @@ inline uint agc_tiled_offset(AGC_PARAMS p, uint x, uint y, uint elementBytes) {
 #define AGC_TRANSFORM_REPACK101111 1u
 #define AGC_TRANSFORM_EXPAND_SNORM2101010 2u
 #define AGC_TRANSFORM_EXPAND_SINT2101010 3u
+#define AGC_TRANSFORM_ROTATE_1555 4u
 
 inline uint agc_repack101111(uint word) {
     return ((word >> 21u) & 0x7ffu) | (((word >> 10u) & 0x7ffu) << 11u) | ((word & 0x3ffu) << 22u);
@@ -180,12 +181,18 @@ inline uint4 agc_transform(uint4 value, uint transform) {
             const uint alpha = static_cast<uint>(agc_sign_extend(word >> 30u, 2u)) & 0xffffu;
             return AGC_UINT4(red | (green << 16u), blue | (alpha << 16u), 0u, 0u);
         }
+        case AGC_TRANSFORM_ROTATE_1555: {
+            // 1_5_5_5 keeps its alpha in bit 0; the A1 format wants it in bit 15, as in the Vulkan RotateTextureWord.
+            const uint word = value.x;
+            return AGC_UINT4(((word >> 1u) & 0x7fffu) | ((word & 1u) << 15u), 0u, 0u, 0u);
+        }
         default:
             return value;
     }
 }
 
 inline uint4 agc_untransform(uint4 value, uint transform) {
+    if (transform == AGC_TRANSFORM_ROTATE_1555) return AGC_UINT4(((value.x << 1u) & 0xfffeu) | ((value.x >> 15u) & 1u), 0u, 0u, 0u);
     return transform == AGC_TRANSFORM_REPACK101111 ? AGC_UINT4(agc_unpack101111(value.x), 0u, 0u, 0u) : value;
 }
 
