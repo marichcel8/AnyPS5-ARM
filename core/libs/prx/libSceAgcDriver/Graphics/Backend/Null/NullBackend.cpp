@@ -244,7 +244,7 @@ auto StorageTexture::DiscardPendingInside(std::uint64_t, std::size_t) -> std::si
 
 auto StorageTexture::FillClear(std::span<const std::uint32_t, 4>, std::uint32_t, const char*&, bool) -> bool { return false; }
 
-auto StorageTexture::FlushPending(std::uint64_t, std::size_t, const StorageTexture*, const char*, PublishScope, bool*, bool) -> bool { return false; }
+auto StorageTexture::FlushPending(std::uint64_t, std::size_t, const StorageTexture*, const char*, PublishScope, bool*, bool, VkDevice) -> bool { return false; }
 
 auto StorageTexture::NoteKeysFill(std::uint64_t, std::size_t, std::uint8_t) -> std::size_t { return 0; }
 
@@ -252,7 +252,7 @@ auto StorageTexture::PendingSerial() -> std::uint64_t { return 0; }
 
 auto StorageTexture::StoreSmallPending(const char*) -> std::size_t { return 0; }
 
-auto StorageTexture::StoreReadbackBeforeLabel(const char*) -> void {}
+auto StorageTexture::StoreReadbackBeforeLabel(const char*, VkDevice) -> void {}
 
 auto StorageTexture::StoreDrawnLinear(const char*) -> std::size_t { return 0; }
 

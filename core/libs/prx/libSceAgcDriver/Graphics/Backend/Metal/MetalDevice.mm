@@ -3743,7 +3743,7 @@ auto VulkanDevice::SubmitRecorded(bool reapFirst) -> void {
     s.flush();
 }
 
-auto VulkanDevice::StoreIdleResults(bool reapFirst) -> void { SubmitRecorded(reapFirst); }
+auto VulkanDevice::StoreIdleResults(bool reapFirst, const std::function<bool()>&) -> bool { SubmitRecorded(reapFirst); return false; }
 
 auto VulkanDevice::CanWaitUnlocked() const -> bool { return true; }
 
@@ -3840,7 +3840,7 @@ auto VulkanDevice::StoresPendingOver(std::uint64_t, std::size_t) const -> bool {
 
 auto VulkanDevice::FillBuffer(std::uint64_t, std::size_t, std::span<const std::uint32_t, 4>) -> bool { return false; }
 
-auto VulkanDevice::DumpSamplesOnGpu(std::uint64_t) -> bool { return false; }
+auto VulkanDevice::DumpSamplesOnGpu(std::uint64_t, std::uint32_t) -> bool { return false; }
 
 auto VulkanDevice::CopyBuffer(std::uint64_t destination, std::uint64_t source, std::size_t bytes, std::size_t cpuMax, std::size_t, std::size_t, std::uint64_t, std::uint32_t, const CopyWriterNote&) -> CopyOutcome {
     CopyOutcome outcome{2, false, 0.0, CopyOutcome::None, false, false, 0.0, 0, 0, 0, false};
@@ -3963,7 +3963,7 @@ auto VulkanDevice::PresentCounts() -> PresentStatistics { return {}; }
 
 auto VulkanDevice::PresyncCounts() -> PresyncStatistics { return {}; }
 
-auto VulkanDevice::PrepareDispatch(const ShaderRecompiler::RecompileResult& shader, std::span<const Graphics::GuestMemorySnapshot>, std::uint64_t, std::uint64_t) -> std::shared_ptr<PreparedDispatch> {
+auto VulkanDevice::PrepareDispatch(const ShaderRecompiler::RecompileResult& shader, std::span<const Graphics::GuestMemorySnapshot>, std::uint64_t, std::uint64_t, std::optional<std::pair<std::uint64_t, std::size_t>>, const std::vector<ShaderRecompiler::RegisteredImageView>*, std::optional<std::uint64_t>) -> std::shared_ptr<PreparedDispatch> {
     ShaderRecompiler::RuntimeAbi::RequireVersion(shader.runtimeAbiVersion);
     if (shader.backend == ShaderRecompiler::ShaderBackendKind::Msl && !shader.msl.empty()) static_cast<void>(state->pipeline(shader));
     return {};

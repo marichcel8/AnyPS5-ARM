@@ -8,6 +8,7 @@
 #include <exception>
 #include <memory>
 #include <thread>
+#include "prx/libc/include/HostThread.hpp"
 #include <limits>
 #include <optional>
 #include <stdexcept>

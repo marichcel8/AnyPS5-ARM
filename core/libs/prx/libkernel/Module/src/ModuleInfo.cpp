@@ -725,12 +725,10 @@ int APS5_VABI sceKernelGetModuleInfoFromAddr(std::uint64_t address, int flags, M
         VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) == sizeof(memory);
     const GuestImage image{nullptr, found ? reinterpret_cast<std::uintptr_t>(memory.AllocationBase) : 0};
 #elif defined(__APPLE__)
-    const void* native = NativeImage(static_cast<std::uintptr_t>(address));
-    ImageSearch<ModuleInfoEx> search{static_cast<std::uintptr_t>(address), &result, false};
-    if (native != nullptr) SearchModuleImages(FindImage<ModuleInfoEx>, &search);
-    const bool found = search.found;
-    if (found) result.id = ModuleIdForImage_nid_no_patch(native);
-    const GuestImage image{native, static_cast<std::uintptr_t>(address)};
+    const auto machImages = MachImages();
+    const auto* machImage = ImageContaining(machImages, static_cast<std::uintptr_t>(address));
+    const bool found = machImage != nullptr && Fill(static_cast<std::uintptr_t>(address), result);
+    const GuestImage image{machImage != nullptr ? ImageHandle(*machImage) : nullptr, machImage != nullptr ? reinterpret_cast<std::uintptr_t>(machImage->header) : 0};
 #else
     Dl_info symbol{};
     link_map* native = nullptr;

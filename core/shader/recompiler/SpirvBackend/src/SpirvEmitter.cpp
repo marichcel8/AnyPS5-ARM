@@ -22,6 +22,8 @@ namespace ShaderRecompiler {
 
 namespace {
 
+constexpr std::uint32_t SplitLoopGuardLimit = 1u << 12u;
+
 bool IsBlockTerminator(spv::Op op) {
     switch (op) {
     case spv::OpBranch: case spv::OpBranchConditional: case spv::OpSwitch: case spv::OpReturn: case spv::OpReturnValue:

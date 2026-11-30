@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestVarargs.hpp"
 #include "prx/libSceAudioPropagation/include/Api.hpp"
 #include "prx/libSceAudioPropagation/AudioPropagation.hpp"
 #include "AudioPropagation.hpp"
@@ -942,9 +943,8 @@ std::int32_t APS5_VABI sceAudioPropagationSourceRender(AudioPropagationHandle sy
 int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, ...) {
     require(category < 2, __func__);
 
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, format);
+#if APS5_SYSV_GUEST_ARGS
+    APS5_GUEST_VA_START(arguments, format, 6, 0);
 #else
     std::va_list arguments;
     va_start(arguments, format);
@@ -958,8 +958,8 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
     info.operation = operation;
     info.function = function;
     info.format = format;
-    static_assert(sizeof(arguments) == sizeof(info.arguments));
-    std::memcpy(&info.arguments, &arguments, sizeof(info.arguments));
+    static_assert(sizeof(VaList) == sizeof(info.arguments));
+    std::memcpy(&info.arguments, static_cast<const void*>(arguments), sizeof(info.arguments));
 
     struct Invocation {
         ReportRegistration* registration;

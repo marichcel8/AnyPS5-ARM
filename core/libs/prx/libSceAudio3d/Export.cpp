@@ -1,6 +1,7 @@
 #include "prx/libSceAudioOut/include/AudioOut2.hpp"
 #include "prx/libSceAudioOut/include/AudioOut.hpp"
 #include "prx/libSceAudio3d/include/Audio3d.hpp"
+#include "prx/libc/include/GuestVarargs.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -282,14 +283,13 @@ int DrainAssociatedAudioOuts() {
 }
 
 void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t port_id, std::uint32_t object_id, int result, const char* function, const char* argument_types, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, argument_types);
+#if APS5_SYSV_GUEST_ARGS
+    APS5_GUEST_VA_START(arguments, argument_types, 6, 0);
 #else
     std::va_list arguments;
     va_start(arguments, argument_types);
 #endif
-    static_assert(sizeof(arguments) == sizeof(Audio3dReportArguments));
+    static_assert(sizeof(VaList) == sizeof(Audio3dReportArguments));
     Audio3dReport report{sizeof(Audio3dReport), port_id, object_id, type, result, function, argument_types, {}};
     std::memcpy(&report.arguments, arguments, sizeof(report.arguments));
     Audio3dReportSlot slots[AUDIO3D_REPORT_SLOTS];

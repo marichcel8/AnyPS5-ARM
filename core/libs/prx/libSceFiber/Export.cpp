@@ -101,6 +101,7 @@ struct Fiber {
     std::uint8_t* hostStack;
     std::uint64_t hostStackBytes;
     void* asanFakeStack;
+    void* guest;
 };
 static_assert(sizeof(Fiber) <= FIBER_OBJECT_SIZE, "guest reserves 0x100 bytes for SceFiber");
 
