@@ -1,20 +1,44 @@
 import Foundation
 
 /// Settings › Default Display: how a game starts that made no display choice of its own (Game
-/// Settings › Display, Window Size and Vertical Sync left at Default). The built-in values are the
-/// ones every game started with before there were defaults. The same as AnyPS5 Desktop's.
+/// Settings › Display, Window Size and Vertical Sync left at Default). Full Screen is built in, as
+/// on AnyPS5 Desktop; games started in a window before (formerBuiltIn).
 public struct DisplayDefaults: Codable, Equatable, Sendable {
     public var fullscreen: Bool
     /// The share of the display the window takes, in percent.
     public var windowSize: Int
     public var vsync: Bool
+    /// Whether a game opens from its cover while it loads (StartCover): in full screen the cover
+    /// fades over the game, in a window it goes on the launcher's home once the window settled.
+    public var startAnimation: Bool
 
     public static let minimumWindowSize = 30
 
-    public init(fullscreen: Bool = false, windowSize: Int = 75, vsync: Bool = true) {
+    /// The built-in values before Full Screen was: Window at 75 % with vertical sync on. Older
+    /// files read against them (fromPreferences, GameSettings.init(from:)).
+    public static let formerBuiltIn = DisplayDefaults(fullscreen: false)
+
+    /// The launcher's preferences format since Full Screen is built in, as AnyPS5 Desktop's
+    /// `preferencesVersion`. A file without it was written while Window was.
+    public static let preferencesVersion = 1
+
+    /// The defaults a preferences file kept (nil: the built-in ones), as the launcher uses them.
+    /// A file from before preferencesVersion kept them only when they differed from formerBuiltIn,
+    /// so none, or Window at 75 % with only vertical sync or the start animation changed, never
+    /// chose Window: they follow Full Screen and keep the rest. Window at a size of its own was
+    /// chosen and stays. A current file is read as written. AnyPS5 Desktop's
+    /// DisplayDefaults.fromPreferences.
+    public static func fromPreferences(_ saved: DisplayDefaults?, version: Int?) -> DisplayDefaults? {
+        guard var defaults = saved, (version ?? 0) < preferencesVersion else { return saved }
+        if !defaults.fullscreen && defaults.windowSize == formerBuiltIn.windowSize { defaults.fullscreen = true }
+        return defaults.isBuiltIn ? nil : defaults
+    }
+
+    public init(fullscreen: Bool = true, windowSize: Int = 75, vsync: Bool = true, startAnimation: Bool = true) {
         self.fullscreen = fullscreen
         self.windowSize = windowSize
         self.vsync = vsync
+        self.startAnimation = startAnimation
     }
 
     public var isBuiltIn: Bool { self == DisplayDefaults() }
@@ -26,6 +50,20 @@ public struct DisplayDefaults: Codable, Equatable, Sendable {
         fullscreen = (try? container.decodeIfPresent(Bool.self, forKey: .fullscreen)) ?? builtIn.fullscreen
         windowSize = ((try? container.decodeIfPresent(Int.self, forKey: .windowSize)) ?? nil).map { min(100, max(Self.minimumWindowSize, $0)) } ?? builtIn.windowSize
         vsync = (try? container.decodeIfPresent(Bool.self, forKey: .vsync)) ?? builtIn.vsync
+        startAnimation = (try? container.decodeIfPresent(Bool.self, forKey: .startAnimation)) ?? builtIn.startAnimation
+    }
+
+    /// The start animation is written only when it is off, as on Windows and Linux.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(fullscreen, forKey: .fullscreen)
+        try container.encode(windowSize, forKey: .windowSize)
+        try container.encode(vsync, forKey: .vsync)
+        if !startAnimation { try container.encode(false, forKey: .startAnimation) }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case fullscreen, windowSize, vsync, startAnimation
     }
 }
 
@@ -67,6 +105,8 @@ public struct GameSettings: Codable, Equatable, Sendable {
     /// The share of the display the window takes, in percent.
     public var ownWindowSize: Int?
     public var ownVsync: Bool?
+    /// Whether the game opens from its cover (StartCover); nil follows Settings › Default Display.
+    public var ownStartAnimation: Bool?
 
     /// The display as the game starts: its own choice, else the built-in default. A game is
     /// started with withDefaults applied, so these are the user's defaults there. Setting one
@@ -83,9 +123,17 @@ public struct GameSettings: Codable, Equatable, Sendable {
         get { ownVsync ?? DisplayDefaults().vsync }
         set { ownVsync = newValue }
     }
+    public var startAnimation: Bool {
+        get { ownStartAnimation ?? DisplayDefaults().startAnimation }
+        set { ownStartAnimation = newValue }
+    }
+
+    /// Whether the cover fades away over the game: it starts in full screen and wants its cover.
+    /// In a window the cover stays on the launcher's home and goes there.
+    public var fadesCover: Bool { fullscreen && startAnimation }
 
     /// Whether the game made no display choice of its own.
-    public var followsDisplayDefaults: Bool { ownFullscreen == nil && ownWindowSize == nil && ownVsync == nil }
+    public var followsDisplayDefaults: Bool { ownFullscreen == nil && ownWindowSize == nil && ownVsync == nil && ownStartAnimation == nil }
 
     /// These settings with `defaults` in place of the display choices the game did not make.
     public func withDefaults(_ defaults: DisplayDefaults) -> GameSettings {
@@ -93,6 +141,7 @@ public struct GameSettings: Codable, Equatable, Sendable {
         settings.ownFullscreen = ownFullscreen ?? defaults.fullscreen
         settings.ownWindowSize = ownWindowSize ?? defaults.windowSize
         settings.ownVsync = ownVsync ?? defaults.vsync
+        settings.ownStartAnimation = ownStartAnimation ?? defaults.startAnimation
         return settings
     }
 
@@ -102,6 +151,7 @@ public struct GameSettings: Codable, Equatable, Sendable {
         settings.ownFullscreen = nil
         settings.ownWindowSize = nil
         settings.ownVsync = nil
+        settings.ownStartAnimation = nil
         return settings
     }
     public var overlay = Overlay.off
@@ -144,6 +194,15 @@ public struct GameSettings: Codable, Equatable, Sendable {
     public var engine: String?
     /// Detailed logging (TraceMode) on every start; nil is off.
     public var trace: Bool?
+    /// Relinker options for this game's next rebuild (RelinkerFlag), as the relinker spells them;
+    /// nil is none. Read through chosenRelinkerFlags: only those the launcher knows are used.
+    public var relinkerFlags: [String]?
+    /// The player's own relinker options for the next rebuild, as typed (CustomRelinkerOptions);
+    /// nil is none. Read through chosenRelinkerOptions.
+    public var customRelinkerOptions: String?
+    /// Variables and arguments the game starts with, as typed (LaunchOptions); nil is none. Read
+    /// through chosenLaunchOptions.
+    public var launchOptions: String?
     /// Gyro aiming (Controls → Gyro Aiming, ANYPS5_GYRO_AIM); nil is off.
     public var gyro: GyroAiming?
 
@@ -151,8 +210,8 @@ public struct GameSettings: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case settingsVersion, ownDisplay
-        case resolution, outputHeight, ownFullscreen = "fullscreen", ownWindowSize = "windowSize", ownVsync = "vsync"
-        case overlay, overlayStyle, frameGeneration, upscaler, fsrSharpness, language, controls, tuning, shaderCache, phoneLayout, engine, trace, gyro
+        case resolution, outputHeight, ownFullscreen = "fullscreen", ownWindowSize = "windowSize", ownVsync = "vsync", ownStartAnimation = "startAnimation"
+        case overlay, overlayStyle, frameGeneration, upscaler, fsrSharpness, language, controls, tuning, shaderCache, phoneLayout, engine, trace, gyro, relinkerFlags, customRelinkerOptions, launchOptions
     }
 
     /// The JSONEncoder of the launcher's own preferences sets this: there every display key is
@@ -173,9 +232,8 @@ public struct GameSettings: Codable, Equatable, Sendable {
         } else if (try container.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 1) < Self.version {
             // A file from before the defaults wrote every display key, changed or not: a value
             // that is the old built-in one was most likely never chosen, so it follows the
-            // defaults (which start as those same values: nothing changes until they do).
-            // Windowed with a size of its own was chosen, though.
-            let builtIn = DisplayDefaults()
+            // defaults (Full Screen now). Windowed with a size of its own was chosen, though.
+            let builtIn = DisplayDefaults.formerBuiltIn
             if windowSize == builtIn.windowSize { windowSize = nil }
             if fullscreen == builtIn.fullscreen && windowSize == nil { fullscreen = nil }
             if vsync == builtIn.vsync { vsync = nil }
@@ -183,6 +241,7 @@ public struct GameSettings: Codable, Equatable, Sendable {
         ownFullscreen = fullscreen
         ownWindowSize = windowSize
         ownVsync = vsync
+        ownStartAnimation = (try? container.decodeIfPresent(Bool.self, forKey: .ownStartAnimation)) ?? nil
         overlay = try container.decodeIfPresent(Overlay.self, forKey: .overlay) ?? .off
         overlayStyle = try container.decodeIfPresent(OverlayStyle.self, forKey: .overlayStyle)
         frameGeneration = try container.decodeIfPresent(Bool.self, forKey: .frameGeneration)
@@ -197,6 +256,11 @@ public struct GameSettings: Codable, Equatable, Sendable {
         trace = try container.decodeIfPresent(Bool.self, forKey: .trace)
         gyro = try container.decodeIfPresent(GyroAiming.self, forKey: .gyro)
         outputHeight = try container.decodeIfPresent(Int.self, forKey: .outputHeight)
+        relinkerFlags = (try? container.decodeIfPresent([String].self, forKey: .relinkerFlags)) ?? nil
+        // A text that does not pass its check (a file edited by hand) is none: only checked
+        // options ever reach the relinker or the game.
+        if let text = (try? container.decodeIfPresent(String.self, forKey: .customRelinkerOptions)) ?? nil { setCustomRelinkerOptions(text) }
+        if let text = (try? container.decodeIfPresent(String.self, forKey: .launchOptions)) ?? nil { setLaunchOptions(text) }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -213,6 +277,7 @@ public struct GameSettings: Codable, Equatable, Sendable {
             try container.encodeIfPresent(ownWindowSize, forKey: .ownWindowSize)
             try container.encodeIfPresent(ownVsync, forKey: .ownVsync)
         }
+        try container.encodeIfPresent(ownStartAnimation, forKey: .ownStartAnimation)
         try container.encodeIfPresent(resolution, forKey: .resolution)
         try container.encode(overlay, forKey: .overlay)
         try container.encodeIfPresent(overlayStyle, forKey: .overlayStyle)
@@ -228,6 +293,9 @@ public struct GameSettings: Codable, Equatable, Sendable {
         try container.encodeIfPresent(trace, forKey: .trace)
         try container.encodeIfPresent(gyro, forKey: .gyro)
         try container.encodeIfPresent(outputHeight, forKey: .outputHeight)
+        try container.encodeIfPresent(relinkerFlags, forKey: .relinkerFlags)
+        try container.encodeIfPresent(customRelinkerOptions, forKey: .customRelinkerOptions)
+        try container.encodeIfPresent(launchOptions, forKey: .launchOptions)
     }
 
     /// The game reads the controllers (through SDL2) only while its window is in front: with the

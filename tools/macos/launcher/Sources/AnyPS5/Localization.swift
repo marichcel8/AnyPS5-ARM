@@ -121,6 +121,8 @@ enum T {
             PT.Key.allCases.map(\.rawValue),
             TPow.Key.allCases.map(\.rawValue),
             TPrep.Key.allCases.map(\.rawValue),
+            TUnlock.Key.allCases.map(\.rawValue),
+            TRetro.Key.allCases.map(\.rawValue),
             TPro.Key.allCases.map(\.rawValue),
             TC.Key.allCases.map(\.rawValue),
             SP.Key.allCases.map(\.rawValue),
@@ -131,17 +133,21 @@ enum T {
     }
 
     enum Key: String, CaseIterable {
+        case togetherErrorBadRequest, togetherErrorSignedOut, togetherErrorForbidden, togetherErrorNotFound, togetherErrorConflict, togetherErrorFull, togetherErrorTooLarge, togetherErrorInternal, togetherErrorOther
         case welcome, welcomeSubtitle, chooseLanguage, chooseTheme, chooseThemeSubtitle, chooseFolder, chooseFolderSubtitle
         case pickFolder, changeFolder, gamesFound, noGamesFound, continueAction, back, start, skip
         case games, library, settings, settingsSearch, settingsSearchNone, play, unlock, unlocking, cancel, queued, update, retry, options
         case locked, ready, updateAvailable, failed, starting, startingText, running
         case stepUnwrap, stepRelink, stepCopy, stepBundle, stepFinish
         case titleID, version, size, status, folder
-        case gameSettings, resolution, resolutionDefault, display, windowed, fullscreen, windowSize, vsync, on, off
-        case displayDefaults, displayDefaultsDetail, displayBorderless, followDefault, useDisplayDefaults, useDisplayDefaultsDetail
+        case gameSettings, resolution, resolutionDefault, display, windowed, fullscreen, windowSize, vsync, on, off, onboardingStep
+        case displayDefaults, displayDefaultsDetail, displayBorderless, followDefault, useDisplayDefaults, useDisplayDefaultsDetail, startAnimation, startAnimationDetail
         case overlay, overlayOff, overlayTopLeft, overlayTopRight, overlayBottomLeft, overlayBottomRight, overlayStyle, overlayMinimal, overlayDetailed, frameGeneration, frameGenerationDetail, frameGenerationLowPower, upscaling, upscalingDetail, upscalingBilinear, upscalingFsr1, fsrSharpness, fsrSharpnessDetail, linkNoGame, folderNoGames, useGamesFolder, useGamesFolderDetail, useGamesFolderConfirm, addFolder, addFolderDetail, removeFolder, removeFolderAsk, folderRemoved, folderNotConnected, folderGames, folderOneGame, copyLink, linkCopied, saveSync, saveSyncDetail, saveSyncNoFolder, syncFolder, syncFolderICloud, syncFolderNone, savesSyncedFrom, saveSyncFailed, clips, clipsDetail, clipLength, seconds, clipsNeedPermission, clipsNeedPermissionDetail, clipsOff, clipsOffDetail, clipSaved = "clipSavedTitle", clipSavedDetail, clipFailed, lowPowerTitle, lowPowerFrameGeneration, lowPowerRefresh, gameLanguage, followLauncher
         case newGame, newGames, newGameDetail
-        case reinstall, showInFinder, openLog, uninstall, clearShaderCache, uninstallConfirm, uninstallDone, cacheCleared
+        case reinstall, showInFinder, openLog, uninstall, clearShaderCache, uninstallConfirm, uninstallDone, uninstallKeeps, uninstallFailed, cacheCleared
+        case deleteGame, deleteGameDetail, deleteGameTitle, deleteGameGoes, deleteGameGoesForever, deleteGameWith, deleteGameStays, deleteGameDone, deleteGameDoneForever
+        case deleteGameFailed, deleteGameForeverTitle, deleteGameNoTrash, deleteGameForever, deleteGameRefusedFolder, deleteGameRefusedLink, deleteGameRefusedShared, deleteGamePartly
+        case trashMac, gameBusyUpdating
         case appearance, theme, accent, background, backgroundTheme, backgroundImage, backgroundVideo, chooseFile, gameArtwork
         case motion, motionFull, motionReduced, sounds, launcherVolume, launcherVolumeDetail, language, storage, rescan, installedSize, about, aboutText, toolkitVersion
         case profileName, behaviour, hideWhilePlaying, rosettaMissing, rosettaInstall, rosettaInstalled
@@ -155,11 +161,11 @@ enum T {
         case togetherWithPhone, togetherWithPhoneDetail, togetherOnPhone, togetherPhoneDeclined, togetherPhoneSignedIn
         case profileTitle, profileMine, profileMineDetail, profileGames, profileHours, profileTrophies, profilePoints, profileGamesTitle, profileRecentTrophies, profilePrivate, profileFriendsOnly, profileDetailsPrivate, profileFailed, profileNoGames, profileNoTrophies, profileLoading, profileHoursMinutes, profileHoursOnly, profileMinutes, profileLastPlayed, profileYou, profileFriend
         case rarityCommon, rarityUncommon, rarityRare, rarityVeryRare, rarityUltraRare
-        case togetherEditProfile, togetherName, togetherBio, togetherCountry, togetherCountryDetail, togetherSaveProfile, togetherProfileSaved, togetherHandle, togetherHandleDetail, togetherHandleAgain, togetherChangeHandle, togetherHandleChanged, togetherHandleTaken, togetherHandleReserved, togetherHandleInvalid, togetherNoLinks, togetherPrivacyTitle, privacyLibrary, privacyTrophies, privacyFriends, privacyPresence, privacySearch, visibilityEveryone, visibilityFriends, visibilityNobody, visibilityNoOne
+        case togetherEditProfile, togetherName, togetherBio, togetherCountry, togetherCountryChoose, togetherCountryNone, togetherCountrySearch, togetherCountryNoMatch, togetherSaveProfile, togetherProfileSaved, togetherHandle, togetherHandleDetail, togetherHandleAgain, togetherChangeHandle, togetherHandleChanged, togetherHandleTaken, togetherHandleReserved, togetherHandleInvalid, togetherNoLinks, togetherPrivacyTitle, privacyLibrary, privacyTrophies, privacyFriends, privacyPresence, privacySearch, visibilityEveryone, visibilityFriends, visibilityNobody, visibilityNoOne
         case messagesTitle, messagesNone, messagesStart, messagesSayHello, messagesYou, messagesDeleted, messagesWrite, messagesFrom, messagesPick, messagesEmptyThread, messagesFailed, messagesEdited, messagesSend, quickHello, quickOnMyWay, quickJoinMe, quickOneSec
         case partyTitle, partyStart, partyStartDetail, partyOpen, partyOpenDetail, partyJoinOf, partySize, partyDecline, partyNone, partyMembers, partyLeader, partyInVoice, partyInviteFriends, partyInvite, partyInvited, partyLeave, partyInvites, partyInvitedYou, partyJoined, partyLeft, partyKicked, partyEnded, partyFull, friendsInParty
         case togetherServer, togetherServerDetail, togetherServerForced, togetherServerUse, togetherServerInvalid, togetherServerNow
-        case gameJoinable, gameJoin, gameInvitedDetail, gameDecline, gameInviteTitle, gamePlayers, gameInvited, gameInvitedYou, gameNotHere, gameUnlockFirst, gameVersionMismatch, gameEngineMismatch, gameSessionFull, gameCloseFirst, sessionEnded, gameJoined, togetherFriendsJoin, togetherFriendsJoinDetail
+        case gameJoinable, gameJoin, gameInvitedDetail, gameDecline, gameInviteTitle, gamePlayers, gamePlayersOne, gameInvited, gameInvitedYou, gameNotHere, gameUnlockFirst, gameSessionFull, gameCloseFirst, sessionEnded, gameJoined, togetherFriendsJoin, togetherFriendsJoinDetail
         case voiceJoin, voiceJoinDetail, voiceInCall, voiceMic, voicePushToTalk, voicePushToTalkOn, voicePushToTalkOff, voiceTalkKey, voiceTalkKeyDetail, voiceTalkKeySet, voiceLeave, voiceNoMic, voiceJoined
         case voiceMovedPhone, voiceMovedAway, voiceTakeBack, voiceOnPhone, voiceOnOtherDevice
         case togetherLinkBlocked
@@ -174,11 +180,11 @@ enum T {
         case directionUp, directionDown, directionLeft, directionRight, keySpace, keyEnter
         case mouseLeft, mouseRight, mouseMiddle, mouseBack, mouseForward, wheelUp, wheelDown
         case trophies, trophyHidden, trophyHiddenDetail, trophyShow, trophyHide, alwaysShowHiddenTrophies = "showHiddenTrophies", alwaysShowHiddenTrophiesDetail, trophyLocked, gradePlatinum, gradeGold, gradeSilver, gradeBronze
-        case phoneServer, phoneServerDetail = "phoneServerDetailMac", phoneAddress, phonePairingTitle, phonePairingText, phoneAllow, phoneDeny, phoneConnected, phones, phonesNone, phoneRemove, phoneOpenLauncher, phoneServerFailed, phoneConnecting, phoneNone, phoneConnectedDetail, phoneOnline, phonesConnectedCount, phonePlayer, phoneWaiting
-        case madeBy, builtOn
+        case phoneServer, phoneServerDetail = "phoneServerDetailMac", phoneAddress, phonePairingTitle, phonePairingText, phoneAllow, phoneDeny, phoneConnected, phones, phonesNone, phoneRemove, phoneOpenLauncher, phoneServerFailed, phoneConnecting, phoneNone, phoneConnectedDetail, phoneRemoveOnline, phoneBrowserName, phoneBrowserGeneric, phonesConnectedCount, phonePlayer, phoneWaiting
+        case madeBy, builtOn, contributors, seeAllContributors, contributorCommits, contributorCommitsOne
         case updateChoiceText, updateAndPlay, updateAndPlayDetail, playNow, playNowDetail
         case discordPresence, discordPresenceDetail, gameMusic, gameMusicDetail, checkUpdates, checkUpdatesDetail, screenshots, screenshotsNone, backUpSaves, backUpSavesDetail, lastBackup, restoreSaves, restoreSavesDetail, savesBackedUp, savesRestored, backupFailed, closeGameFirst, launcherUpdateAvailable, launcherUpToDate, updateCheckFailed, checkForUpdatesNow, checkForUpdatesDetail, checkingUpdates, lastChecked, updateTo, updateDetail, updateDownloading, whatsNew, updateFailed, updateCloseGame, updateNotWritable
-        case advanced, advancedDetail, advancedTitle, makeReport, makeReportDetail, screenshotsFolder, showScreenshots, screenshotsHint, sectionSticks, leftDeadzone, rightDeadzone, deadzoneDetail, sectionMouse, mouseSensitivity, mouseSensitivityDetail, mouseVertical, mouseVerticalDetail, mouseCurve, mouseCurveDetail, mouseMinimum, mouseMinimumDetail, mouseMaxSpeed, mouseMaxSpeedDetail, mouseSmoothing, mouseSmoothingDetail, mouseDecay, mouseDecayDetail, sectionKeyboard, stickModifierScale, stickModifierScaleDetail, keyboardRamp, keyboardRampDetail, triggerRamp, triggerRampDetail, sectionGraphics, shaderCache, shaderCacheDetail, sectionShare, exportSettings, exportSettingsDetail, importSettings, importSettingsDetail, resetAdvanced, reportSaved, reportFailed, settingsExported, settingsImported, settingsImportedOther, settingsFileFailed, stickModifier, diagnosisMissingModule, diagnosisUnsupported, diagnosisGpuLost, diagnosisOutOfMemory, diagnosisEngineError, diagnosisCrashed, trophyEarned
+        case advanced, advancedDetail, advancedTitle, makeReport, makeReportDetail, screenshotsFolder, showScreenshots, screenshotsHint, sectionSticks, leftDeadzone, rightDeadzone, deadzoneDetail, sectionMouse, mouseSensitivity, mouseSensitivityDetail, mouseVertical, mouseVerticalDetail, mouseCurve, mouseCurveDetail, mouseMinimum, mouseMinimumDetail, mouseMaxSpeed, mouseMaxSpeedDetail, mouseSmoothing, mouseSmoothingDetail, mouseDecay, mouseDecayDetail, sectionKeyboard, stickModifierScale, stickModifierScaleDetail, keyboardRamp, keyboardRampDetail, triggerRamp, triggerRampDetail, sectionGraphics, shaderCache, shaderCacheDetail, sectionRelinker, relinkerTraceImports, relinkerTraceImportsDetail, relinkerFlagUnavailable, relinkerFlagUnavailableDetail, relinkerCustomOptions, relinkerCustomOptionsDetail, sectionLaunch, launchOptions, launchOptionsDetail, customOptionsWarning, optionsNotSaved, optionsQuoteOpen, relinkerOptionLauncher, relinkerOptionBreaks, relinkerOptionSwitch, relinkerOptionUnknown, relinkerOptionValue, relinkerOptionPositional, sectionShare, exportSettings, exportSettingsDetail, importSettings, importSettingsDetail, resetAdvanced, reportSaved, reportFailed, settingsExported, settingsImported, settingsImportedOther, settingsFileFailed, stickModifier, diagnosisMissingModule, diagnosisUnsupported, diagnosisGpuLost, diagnosisOutOfMemory, diagnosisEngineError, diagnosisCrashed, trophyEarned
         case updateChannel, channelStable, channelNightly, channelNightlyShort, updateChannelStableDetail, updateChannelNightlyDetail, updateChannelStays
         case profilePicture, profilePictureDetail, profilePictureNone, profilePictureRemove, profilePictureUpload, profilePictureUploadDetail, profilePictureFromTogether, profilePictureFromTogetherDetail
         case profilePictureUploaded, profilePictureUploadFailed = "privatePictureFailed", profilePictureSaved, profilePictureUnreadable, profilePictureTooSmall, profilePictureDownloadFailed, profilePictureRemoved

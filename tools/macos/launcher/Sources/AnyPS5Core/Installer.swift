@@ -45,6 +45,11 @@ public struct InstallRecord: Codable, Sendable {
     public let date: Date
     /// The version of the update the bundle was made with (GameUpdate), nil without one.
     public var update: String? = nil
+    /// The relinker options the bundle was made with (RelinkerFlag), nil without any.
+    public var relinkerFlags: [String]? = nil
+    /// The player's own relinker options the bundle was made with (CustomRelinkerOptions), nil
+    /// without any.
+    public var customRelinkerOptions: [String]? = nil
 }
 
 public struct InstallError: LocalizedError {
@@ -168,6 +173,11 @@ public final class Installer: @unchecked Sendable {
     private func leaveOut(_ module: LeftOutModule) { lock.withLock { leftOutModules.append(module) } }
     /// The free bytes on the games folder's drive (FreeSpace.available); replaceable in tests.
     public var freeSpace: @Sendable (URL) -> Int64? = { FreeSpace.available(at: $0) }
+    /// The relinker options asked for this game; set before `run`.
+    public var relinkerFlags: [RelinkerFlag] = []
+    /// The player's own relinker options for this game (GameSettings.chosenRelinkerOptions), passed
+    /// after the launcher's; set before `run`.
+    public var customRelinkerOptions: [String] = []
 
     /// A background unlock (a new game prepared on its own): the tools it runs go in the
     /// system's background band, as `taskpolicy -b` puts them, so a game or anything the user
@@ -208,6 +218,155 @@ public final class Installer: @unchecked Sendable {
             .appendingPathComponent(bundle(for: game, root: root).deletingPathExtension().lastPathComponent)
     }
 
+    /// The game's download data, /download0 to /download2 as the game sees them: what it fetched
+    /// or made for the player and keeps between its runs.
+    public static let downloadData = ["download0", "download1", "download2"]
+
+    /// What of an installed game is the player's own: the saves, the save memory and the
+    /// trophies in place, every other profile's parked ones, the mark that says whose are in
+    /// place, and the game's download data.
+    public static let savedParts = ProfileSaves.parts + [ProfileSaves.parkName, ProfileSaves.markName] + downloadData
+
+    /// Where the saves and trophies of a game that is no longer installed wait (Remove
+    /// installation, Delete game), in the store of the games folder: the next unlock of a game in
+    /// the same folder takes them back (`place`).
+    public static func keptSaves(for game: Game, root: URL) -> URL {
+        keptSaves(data: dataFolder(for: game, root: root))
+    }
+
+    /// The same, from the game's data folder (`<store>/Data/<name>` to `<store>/Saves/<name>`).
+    static func keptSaves(data: URL) -> URL {
+        data.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Saves").appendingPathComponent(data.lastPathComponent)
+    }
+
+    /// Before an installed game goes: its saves and trophies (`savedParts`) move out of the
+    /// game's data folder into `keptSaves`, so the uninstall takes none of them (`moveSaves`).
+    public static func keepSaves(_ game: Game, root: URL) throws {
+        try keepSaves(places(for: game, root: root))
+    }
+
+    /// Where an installed game lives in the store of its games folder: its bundle, its files and
+    /// what it wrote, the relinker's kept output, and where its saves wait once it is deleted.
+    /// The names carry a hash of the dump's path as it reads while the dump is there, so Delete
+    /// game asks for them before the dump goes and uses them after.
+    public struct Places: Equatable, Sendable {
+        public let bundle: URL
+        public let data: URL
+        public let relinked: URL
+        public let saves: URL
+    }
+
+    public static func places(for game: Game, root: URL) -> Places {
+        Places(bundle: bundle(for: game, root: root), data: dataFolder(for: game, root: root), relinked: keptRelink(for: game, root: root),
+               saves: keptSaves(for: game, root: root))
+    }
+
+    /// `keepSaves(_:root:)` for the places read earlier.
+    public static func keepSaves(_ places: Places) throws {
+        try moveSaves(from: places.data.appendingPathComponent("game"), to: places.saves)
+    }
+
+    /// The player's own (`savedParts`) moves out of `source` into `kept`. Renames on one drive,
+    /// quick however big they are. A link and an empty folder hold nothing of the player's and
+    /// stay. Something there already under the same name stays, the newer one beside it under its
+    /// date. Throws when one cannot be moved: the ones moved before it go back, so `source` is
+    /// left as it was.
+    static func moveSaves(from source: URL, to kept: URL) throws {
+        let fileManager = FileManager.default
+        var moved: [(from: URL, to: URL)] = []
+        do {
+            for part in savedParts {
+                let item = source.appendingPathComponent(part)
+                guard let type = (try? fileManager.attributesOfItem(atPath: item.path))?[.type] as? FileAttributeType, type != .typeSymbolicLink else { continue }
+                if type == .typeDirectory, try fileManager.contentsOfDirectory(atPath: item.path).isEmpty { continue }
+                try fileManager.createDirectory(at: kept, withIntermediateDirectories: true)
+                var target = kept.appendingPathComponent(part)
+                if (try? fileManager.attributesOfItem(atPath: target.path)) != nil {
+                    target = kept.appendingPathComponent("\(part).\(Int(Date().timeIntervalSince1970 * 1_000_000))")
+                }
+                try fileManager.moveItem(at: item, to: target)
+                moved.append((item, target))
+            }
+        } catch {
+            for step in moved.reversed() { try? fileManager.moveItem(at: step.to, to: step.from) }
+            throw error
+        }
+    }
+
+    /// Whether `url` is a folder itself, not a link to one.
+    static func isRealFolder(_ url: URL) -> Bool {
+        let type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+        return type == .typeDirectory
+    }
+
+    /// The saves a half-made bundle holds (the launcher was quit while the new one took the old
+    /// one's place) go back into the game's files when they are still there, or wait in
+    /// `keptSaves` when they are not: the half-made bundle is removed after.
+    static func rescueSaves(partial: URL, data: URL) throws {
+        let fileManager = FileManager.default
+        let staged = partial.appendingPathComponent("Contents/Resources/game")
+        guard isRealFolder(staged) else { return }
+        let game = data.appendingPathComponent("game")
+        try moveSaves(from: staged, to: fileManager.fileExists(atPath: game.path) ? game : keptSaves(data: data))
+    }
+
+    /// An uninstall's first half with the player's own kept first: the saves, trophies and
+    /// download data move into `keptSaves` (`keepSaves`) and come back with the next unlock, then
+    /// the rest is set aside (`setAside`). Throws when they cannot be kept: nothing is set aside
+    /// and the game stays installed.
+    public static func uninstall(_ places: Places, root: URL) throws -> [URL] {
+        try keepSaves(places)
+        return setAside(places, root: root)
+    }
+
+    public static func uninstall(_ game: Game, root: URL) throws -> [URL] {
+        try uninstall(places(for: game, root: root), root: root)
+    }
+
+    /// Where an uninstall puts what it removes until it is gone, in the store of the games folder
+    /// `root`.
+    public static func removingFolder(root: URL) -> URL {
+        root.appendingPathComponent(GameLibrary.storeName).appendingPathComponent("Removing")
+    }
+
+    /// The first half of an uninstall, at once (after `uninstall` kept the saves, which are in
+    /// the data folder): the game's bundle, its files and what it wrote (the
+    /// data folder) and the relinker's kept output are moved into the store's Removing folder, so
+    /// the game is no longer installed when this returns. Gives what `remove(_:)` takes away after,
+    /// off the main thread: a game of tens of thousands of files removed on the main thread kept
+    /// the launcher from answering until it was gone. What an earlier uninstall left there (the
+    /// launcher quit before it was done) is in it too. Something that cannot be moved is given
+    /// where it is.
+    public static func setAside(_ game: Game, root: URL) -> [URL] {
+        setAside(places(for: game, root: root), root: root)
+    }
+
+    /// `setAside(_:root:)` for the places read earlier (Delete game: the dump is gone by then).
+    public static func setAside(_ places: Places, root: URL) -> [URL] {
+        let fileManager = FileManager.default
+        let removing = removingFolder(root: root)
+        let left = (try? fileManager.contentsOfDirectory(at: removing, includingPropertiesForKeys: nil)) ?? []
+        var going: [URL] = []
+        for (item, label) in [(places.bundle, "bundle"), (places.data, "data"), (places.relinked, "relinked")] {
+            guard (try? item.checkResourceIsReachable()) == true || (try? fileManager.destinationOfSymbolicLink(atPath: item.path)) != nil else { continue }
+            let aside = removing.appendingPathComponent("\(item.deletingPathExtension().lastPathComponent)-\(label)-\(UUID().uuidString)")
+            do {
+                try fileManager.createDirectory(at: removing, withIntermediateDirectories: true)
+                try fileManager.moveItem(at: item, to: aside)
+                going.append(aside)
+            } catch {
+                going.append(item)
+            }
+        }
+        return going + left.filter { !going.contains($0) }
+    }
+
+    /// The second half of an uninstall: removes what `setAside(_:root:)` gave. Slow for a big
+    /// game; never on the main thread.
+    public static func remove(_ items: [URL]) {
+        for item in items { try? FileManager.default.removeItem(at: item) }
+    }
+
     /// Removes the marks macOS leaves on files that came from a download (quarantine) or were
     /// written by an app that did (provenance) from `url` and everything in it. With them, macOS
     /// verifies a game's whole bundle before its code first runs, a window that takes minutes
@@ -222,13 +381,17 @@ public final class Installer: @unchecked Sendable {
         for case let relative as String in enumerator { clear(url.appendingPathComponent(relative).path) }
     }
 
-    /// The work folders and half-made bundles an interrupted unlock left in the store.
+    /// The work folders and half-made bundles an interrupted unlock left in the store. A half-made
+    /// bundle may hold the player's saves: they are taken out first (`rescueSaves`), and one they
+    /// cannot be taken out of stays until they can.
     public static func removeLeftovers(root: URL) {
         let store = root.appendingPathComponent(GameLibrary.storeName)
         let fileManager = FileManager.default
         try? fileManager.removeItem(at: store.appendingPathComponent("Work"))
         let games = store.appendingPathComponent("Games")
         for item in (try? fileManager.contentsOfDirectory(at: games, includingPropertiesForKeys: nil)) ?? [] where item.pathExtension == "partial" {
+            let data = store.appendingPathComponent("Data").appendingPathComponent(item.deletingPathExtension().lastPathComponent)
+            guard (try? rescueSaves(partial: item, data: data)) != nil else { continue }
             try? fileManager.removeItem(at: item)
         }
     }
@@ -309,8 +472,10 @@ public final class Installer: @unchecked Sendable {
     /// What the relinker's output depends on: the toolkit, how it is called, and the dump's
     /// executable and modules (path, size and change date of each). Unlocking again with the
     /// same key reuses the kept output.
-    static func relinkKey(game: Game, toolkit: Toolkit, modules: [URL]) -> String {
-        var lines = ["toolkit \(toolkit.version)", "arguments --macos --to-rosetta " + moduleDirectories(modules).joined(separator: " ")]
+    static func relinkKey(game: Game, toolkit: Toolkit, modules: [URL], flags: [RelinkerFlag] = [], custom: [String] = []) -> String {
+        var lines = ["toolkit \(toolkit.version)", "arguments --macos --to-rosetta " + (flags.map(\.rawValue) + moduleDirectories(modules)).joined(separator: " ")]
+        // Each of the player's own options on a line of its own: a word can hold spaces.
+        lines += custom.map { "custom \($0)" }
         for relative in [URL(fileURLWithPath: "eboot.bin")] + modules {
             let file = Installer.source(relative, of: game)
             var info = stat()
@@ -334,8 +499,59 @@ public final class Installer: @unchecked Sendable {
     }
 
     /// The game's modules and its update's, each once: the relinker converts the update's copy
-    /// of one both have (source), and the engine loads the relinked ones from app0.
+    /// of one both have (source), and the engine loads the relinked ones from app0. A module the
+    /// dump holds in several folders is in it once (duplicateModules).
     static func modules(of game: Game) -> [URL] {
+        let all = allModules(of: game)
+        let duplicates = duplicateModules(all)
+        return all.filter { duplicates[$0.relativePath] == nil }
+    }
+
+    /// The folders next to eboot.bin the relinker reads by itself, in the order a copy is taken.
+    static let standardModuleFolders = ["sce_module", "sce_modules", "prx"]
+
+    /// The copies of a module the relink leaves out, each with the copy used in its place.
+    ///
+    /// The relinker names a converted module after its file alone (libc.prx becomes
+    /// libc.prx.guest.prx) and stops when two of its inputs share that name, whatever their
+    /// folders ("Conflicting guest output filename"). A dump can hold a module twice: a dumper's
+    /// folder of decrypted copies (decrypted/sce_module) beside sce_module, or a module next to
+    /// eboot.bin and again in sce_module. One copy goes in, by the first of these that has it:
+    ///
+    /// 1. a standard folder (standardModuleFolders): a module the executable needs starts with
+    ///    the game from there. From any other folder the Windows relinker has it wait until the
+    ///    game loads it from that folder, and a libc.prx taken from decrypted/sce_module never
+    ///    started (Lost in Play on Windows). The Mac takes the same copy;
+    /// 2. next to eboot.bin;
+    /// 3. the folder nearest to eboot.bin, the first by name among equals.
+    ///
+    /// Only the folders the relinker reads count (moduleDirectories): a module in one place
+    /// alone is never here, wherever it is.
+    static func duplicateModules(_ modules: [URL]) -> [String: String] {
+        let read = moduleDirectories(modules)
+        var ranked: [(rank: Int, path: String)] = []
+        for module in modules {
+            let path = module.relativePath
+            let slash = path.lastIndex(of: "/")
+            let directory = slash.map { String(path[..<$0]) } ?? "."
+            if let standard = standardModuleFolders.firstIndex(of: directory.lowercased()) {
+                ranked.append((standard, path))
+            } else if read.contains(directory) {
+                ranked.append((standardModuleFolders.count + (slash == nil ? 0 : directory.split(separator: "/").count), path))
+            }
+        }
+        ranked.sort { ($0.rank, $0.path) < ($1.rank, $1.path) }
+        var used: [String: String] = [:]
+        var duplicates: [String: String] = [:]
+        for (_, path) in ranked {
+            let name = (path as NSString).lastPathComponent
+            if let first = used[name] { duplicates[path] = first } else { used[name] = path }
+        }
+        return duplicates
+    }
+
+    /// Every module of the game and its update, the copies of one in several folders among them.
+    static func allModules(of game: Game) -> [URL] {
         var found = modules(in: game.folder)
         if let update = game.update {
             for module in modules(in: update.folder) where !found.contains(where: { $0.relativePath == module.relativePath }) { found.append(module) }
@@ -359,7 +575,7 @@ public final class Installer: @unchecked Sendable {
     }
 
     /// What unlocking `game` into the games folder `root` will write (see UnlockSpace).
-    public static func plan(game: Game, toolkit: Toolkit, root: URL) -> UnlockSpace {
+    public static func plan(game: Game, toolkit: Toolkit, root: URL, relinkerFlags: [RelinkerFlag] = [], customRelinkerOptions: [String] = []) -> UnlockSpace {
         let fileManager = FileManager.default
         func size(_ url: URL) -> Int64 { ((try? fileManager.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0 }
         let modules = Installer.modules(of: game)
@@ -373,7 +589,7 @@ public final class Installer: @unchecked Sendable {
             for name in ["libvulkan.1.dylib", "libMoltenVK.dylib", "MoltenVK_icd.json"] { libraries += size(toolkit.vulkan.appendingPathComponent(name)) }
         }
         var kept: Int64?
-        if clones, let reusable = reusableRelink(for: game, root: root, key: relinkKey(game: game, toolkit: toolkit, modules: modules)) {
+        if clones, let reusable = reusableRelink(for: game, root: root, key: relinkKey(game: game, toolkit: toolkit, modules: modules, flags: relinkerFlags.filter(toolkit.supports), custom: customRelinkerOptions)) {
             kept = GameLibrary.size(of: reusable)
         }
         // The game's own files are cloned, or linked where they cannot be: never copied.
@@ -387,16 +603,25 @@ public final class Installer: @unchecked Sendable {
         let work = store.appendingPathComponent("Work").appendingPathComponent(UUID().uuidString)
         defer { try? fileManager.removeItem(at: work) }
         let partial = bundle.deletingPathExtension().appendingPathExtension("partial")
+        // A half-made one the launcher was quit over may hold the saves: they come out before it
+        // is made again.
+        try Installer.rescueSaves(partial: partial, data: Installer.dataFolder(for: game, root: root))
         defer { try? fileManager.removeItem(at: partial) }
 
         // 0. The room it takes, before anything is written.
         try checkCancelled()
-        let space = Installer.plan(game: game, toolkit: toolkit, root: root)
+        let space = Installer.plan(game: game, toolkit: toolkit, root: root, relinkerFlags: relinkerFlags, customRelinkerOptions: customRelinkerOptions)
         if let shortage = space.shortage(free: freeSpace(root), volume: FreeSpace.volumeName(at: root)) { throw shortage }
 
         lock.withLock { leftOutModules = [] }
         let modules = Installer.modules(of: game)
-        let key = Installer.relinkKey(game: game, toolkit: toolkit, modules: modules)
+        // An option this engine lacks is left out; one it refuses is dropped below.
+        var flags = relinkerFlags.filter(toolkit.supports)
+        for flag in relinkerFlags where !flags.contains(flag) {
+            log("\(game.titleID): this engine does not support \(flag.rawValue), the game is rebuilt without it")
+        }
+        var custom = customRelinkerOptions
+        var key = Installer.relinkKey(game: game, toolkit: toolkit, modules: modules, flags: flags, custom: custom)
         let keeps = Installer.keepsRelinks(root: root)
         let relinked: URL
         if keeps, let reusable = Installer.reusableRelink(for: game, root: root, key: key) {
@@ -412,6 +637,9 @@ public final class Installer: @unchecked Sendable {
             let source = work.appendingPathComponent("source")
             try fileManager.createDirectory(at: source, withIntermediateDirectories: true)
             // Only what the dump holds goes in: a fresh folder each time, the output beside it.
+            for (copy, used) in Installer.duplicateModules(Installer.allModules(of: game)).sorted(by: { $0.key < $1.key }) {
+                log("\(copy): the dump has this module as \(used) too, the game is unlocked with that one")
+            }
             let inputs = [URL(fileURLWithPath: "eboot.bin")] + modules
             var placed: [String] = []
             for (index, relative) in inputs.enumerated() {
@@ -432,17 +660,28 @@ public final class Installer: @unchecked Sendable {
             // game starts without it, as without an encrypted one. A failure in the executable stops.
             while true {
                 do {
-                    try runTool(toolkit.relinker, ["--macos", "--to-rosetta"] + moduleDirectories + ["eboot.bin", output.appendingPathComponent("eboot").path], in: source) { segment in
+                    // The player's own options come after the launcher's, before the two files.
+                    try runTool(toolkit.relinker, ["--macos", "--to-rosetta"] + flags.map(\.rawValue) + moduleDirectories + custom + ["eboot.bin", output.appendingPathComponent("eboot").path], in: source) { segment in
                         if let fraction = estimate.read(segment) { self.progress(.relink, fraction) }
                     }
                     break
                 } catch let failure as ToolFailed {
-                    guard let module = Installer.failedModule(failure, source: source, modules: placed) else { throw failure }
-                    placed.removeAll { $0 == module }
-                    try? fileManager.removeItem(at: source.appendingPathComponent(module))
+                    if let module = Installer.failedModule(failure, source: source, modules: placed) {
+                        placed.removeAll { $0 == module }
+                        try? fileManager.removeItem(at: source.appendingPathComponent(module))
+                        try? fileManager.removeItem(at: output)
+                        leaveOut(LeftOutModule(module, .notRelinked, failure.reason))
+                        log("\(module): the relinker could not convert it (\(failure.reason ?? "")); it is left out and the relink runs again without it")
+                        continue
+                    }
+                    guard !flags.isEmpty || !custom.isEmpty else { throw failure }
+                    // A saved option never costs the game its unlock: it runs again without them,
+                    // and the kept output is filed under what it was really made with.
+                    log("\(game.titleID): the relinker stopped with \((flags.map(\.rawValue) + custom).joined(separator: " ")) (\(failure.reason ?? "")); the game is rebuilt without it")
+                    flags = []
+                    custom = []
+                    key = Installer.relinkKey(game: game, toolkit: toolkit, modules: modules)
                     try? fileManager.removeItem(at: output)
-                    leaveOut(LeftOutModule(module, .notRelinked, failure.reason))
-                    log("\(module): the relinker could not convert it (\(failure.reason ?? "")); it is left out and the relink runs again without it")
                 }
             }
             guard fileManager.fileExists(atPath: output.appendingPathComponent("eboot").path) else { throw InstallError("relinker wrote no executable") }
@@ -516,7 +755,7 @@ public final class Installer: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: toolkit.version, date: Date(), update: game.update?.version)).write(to: resources.appendingPathComponent("anyps5-install.json"))
+        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: toolkit.version, date: Date(), update: game.update?.version, relinkerFlags: flags.isEmpty ? nil : flags.map(\.rawValue), customRelinkerOptions: custom.isEmpty ? nil : custom)).write(to: resources.appendingPathComponent("anyps5-install.json"))
 
         // 5. Nothing in the bundle keeps a download's marks, then it takes the old one's place.
         progress(.finish, 0)
@@ -573,12 +812,29 @@ public final class Installer: @unchecked Sendable {
         let fileManager = FileManager.default
         let staged = partial.appendingPathComponent("Contents/Resources/game")
         let previous = bundle.appendingPathComponent("Contents/Resources/game")
-        if fileManager.fileExists(atPath: previous.path) { try carryOver(from: previous.resolvingSymlinksInPath(), to: staged) }
-        if fileManager.fileExists(atPath: bundle.path) { try fileManager.removeItem(at: bundle) }
         let game = data.appendingPathComponent("game")
-        if fileManager.fileExists(atPath: game.path) { try fileManager.removeItem(at: game) }
-        try fileManager.createDirectory(at: data, withIntermediateDirectories: true)
-        try fileManager.moveItem(at: staged, to: game)
+        let kept = keptSaves(data: data)
+        do {
+            if fileManager.fileExists(atPath: previous.path) { try carryOver(from: previous.resolvingSymlinksInPath(), to: staged) }
+            // The game's files without their bundle (the bundle removed by hand, or an unlock the
+            // launcher was quit over): what the game wrote there moves over all the same.
+            if fileManager.fileExists(atPath: game.path) { try carryOver(from: game, to: staged) }
+            // The saves an uninstalled or deleted game left (keepSaves) come back, unless the game
+            // has its own.
+            if fileManager.fileExists(atPath: kept.path) {
+                try carryOver(from: kept, to: staged)
+                if (try? fileManager.contentsOfDirectory(atPath: kept.path))?.isEmpty == true { try? fileManager.removeItem(at: kept) }
+            }
+            if fileManager.fileExists(atPath: bundle.path) { try fileManager.removeItem(at: bundle) }
+            if fileManager.fileExists(atPath: game.path) { try fileManager.removeItem(at: game) }
+            try fileManager.createDirectory(at: data, withIntermediateDirectories: true)
+            try fileManager.moveItem(at: staged, to: game)
+        } catch {
+            // The new one did not take its place and is removed by the unlock that made it: the
+            // saves that moved into it wait in the store for the next unlock.
+            if isRealFolder(staged) { try? moveSaves(from: staged, to: kept) }
+            throw error
+        }
         let resources = bundle.appendingPathComponent("Contents/Resources")
         try fileManager.createSymbolicLink(atPath: staged.path, withDestinationPath: relativePath(from: resources, to: game))
         let libraries = bundle.appendingPathComponent("Contents/MacOS/libs")
@@ -868,10 +1124,31 @@ public final class Installer: @unchecked Sendable {
         }
     }
 
-    static func launchHead(identifier: String) -> String {
+    /// What a game's launch script sets itself when it is not in the environment: a launch
+    /// option cannot change these, as it cannot change what the launcher passes.
+    public static let launchScriptVariables: Set<String> = ["VK_DRIVER_FILES", "ANYPS5_SHADER_CACHE_DIR", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"]
+
+    /// How long the launch script waits, in fifths of a second, for the game's files to become
+    /// readable before the engine starts: two minutes for the player to answer macOS.
+    public static let readWaitTries = 600
+
+    /// The head of a game's launch script. A games folder on an external drive is a removable
+    /// volume to macOS, and the game runs there as its own app, so its first reads of the drive
+    /// can bring up "would like to access files on a removable volume". The script reads one of
+    /// the game's files first, before any `cd` into the drive, and tries again until the read
+    /// gets through (or `waitTries` run out): the engine starts once the player has answered, so
+    /// none of the game's own reads meets the prompt.
+    static func launchHead(identifier: String, waitTries: Int = readWaitTries) -> String {
         """
         #!/bin/sh
         # Starts the title from its game folder: AnyPS5 maps /app0 under the working directory.
+        # On an external drive macOS asks first whether the game may read it: the game waits for the answer.
+        probe="$(dirname "$0")/../Resources/game/app0/sce_sys/param.json"
+        tries=0
+        until { true < "$probe"; } 2>/dev/null || [ "$tries" -ge \(waitTries) ]; do
+            tries=$((tries + 1))
+            sleep 0.2
+        done
         here="$(cd "$(dirname "$0")" && pwd)"
         export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$here/../Resources/vulkan/icd.d/MoltenVK_icd.json}"
         export ANYPS5_SHADER_CACHE_DIR="${ANYPS5_SHADER_CACHE_DIR:-$HOME/Library/Caches/\(identifier)/shader_cache}"

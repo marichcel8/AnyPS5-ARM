@@ -50,6 +50,11 @@ public struct EngineCheckout: Sendable {
 
     /// The build folder the relinker and the libraries come from (build-mac/ before one is configured).
     public var build: URL { buildFolder ?? root.appendingPathComponent("build-mac") }
+
+    /// `cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64`:
+    /// the setup the Mac guide (docs/dev/MACOS_PORT.md) runs once, which Update from Git runs for a
+    /// checkout without a build folder.
+    public static let configureArguments = ["-S", ".", "-B", "build-mac", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_ARCHITECTURES=x86_64"]
     public var relinker: URL { build.appendingPathComponent("core/relinker/relinker") }
     public var libraries: URL { build.appendingPathComponent("core/libs/libs") }
     public var patches: URL { root.appendingPathComponent("tools/macos/patches") }
@@ -166,6 +171,67 @@ public struct DevTools: Equatable, Sendable {
     }
 }
 
+/// One way to put right what DevTools.missing names: a command for a terminal (which the launcher
+/// can run itself when `program` is set), or a page to get it from.
+public struct DevToolFix: Equatable, Sendable {
+    public let id: String
+    /// What it installs, by the names DevTools.missing uses.
+    public let names: [String]
+    /// The command as it is typed in a terminal; nil for a page.
+    public let command: String?
+    /// The program and arguments of `command` when the launcher may run it: one that installs for
+    /// the user alone and never asks to be an administrator (Homebrew). nil: to copy only.
+    public let program: URL?
+    public let arguments: [String]
+    /// Where to get it when no command does (Homebrew's site).
+    public let link: URL?
+
+    public init(id: String, names: [String], command: String? = nil, program: URL? = nil, arguments: [String] = [], link: URL? = nil) {
+        self.id = id
+        self.names = names
+        self.command = command
+        self.program = program
+        self.arguments = arguments
+        self.link = link
+    }
+}
+
+extension DevTools {
+    /// Apple's own installer of the Command Line Tools (a window of macOS asks first).
+    public static let commandLineToolsCommand = "xcode-select --install"
+    public static let homebrewSite = URL(string: "https://brew.sh")!
+
+    /// Homebrew's `brew` on PATH or in its usual folders, nil without Homebrew.
+    public static func homebrew(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let folders = (environment["PATH"] ?? "").split(separator: ":").map(String.init) + extraFolders
+        for folder in folders {
+            let candidate = URL(fileURLWithPath: folder).appendingPathComponent("brew")
+            if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+        }
+        return nil
+    }
+
+    /// How to get everything in `missing`, in the order to do it: the Command Line Tools from
+    /// Apple (Git comes with them), then CMake and Ninja (and Git, where the tools are there but
+    /// it is not) in one Homebrew command, which the launcher can run when `homebrew` is found.
+    /// Without Homebrew its site comes first; the command is still there to copy for afterwards.
+    public func fixes(homebrew: URL?) -> [DevToolFix] {
+        var fixes: [DevToolFix] = []
+        if developer == nil {
+            fixes.append(DevToolFix(id: "xcode", names: ["Xcode Command Line Tools"], command: DevTools.commandLineToolsCommand))
+        }
+        var names: [String] = []
+        if developer != nil, git == nil { names.append("Git") }
+        if cmake == nil { names.append("CMake") }
+        if ninja == nil { names.append("Ninja") }
+        guard !names.isEmpty else { return fixes }
+        let formulae = names.map { $0.lowercased() }
+        if homebrew == nil { fixes.append(DevToolFix(id: "homebrew", names: names, link: DevTools.homebrewSite)) }
+        fixes.append(DevToolFix(id: "brew", names: names, command: "brew install " + formulae.joined(separator: " "), program: homebrew, arguments: ["install"] + formulae))
+        return fixes
+    }
+}
+
 /// Runs a program away from the interface and hands each line it prints (stdout and stderr);
 /// replaceable in tests.
 public protocol CommandRunner: Sendable {
@@ -175,8 +241,14 @@ public protocol CommandRunner: Sendable {
 }
 
 /// Foundation's processes, stopped with their children (Ninja leaves the compilers to their own).
+/// They end with the launcher too (ChildProcesses), unless `endsWithLauncher` is off.
 public struct SystemCommands: CommandRunner {
-    public init() {}
+    /// Off for a program left to finish when the launcher quits (Homebrew installing a tool).
+    public let endsWithLauncher: Bool
+
+    public init(endsWithLauncher: Bool = true) {
+        self.endsWithLauncher = endsWithLauncher
+    }
 
     public func run(_ executable: URL, _ arguments: [String], in directory: URL, environment: [String: String], cancel: UnpackCancel?, onLine: @escaping (String) -> Void) throws -> Int32 {
         let process = Process()
@@ -189,6 +261,8 @@ public struct SystemCommands: CommandRunner {
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
+        if endsWithLauncher { ChildProcesses.remember(process) }
+        defer { ChildProcesses.forget(process) }
         let reader = pipe.fileHandleForReading
         let watch = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         watch.schedule(deadline: .now() + 0.3, repeating: 0.3)
@@ -220,7 +294,7 @@ public struct SystemCommands: CommandRunner {
 }
 
 /// The steps of an update from git.
-public enum GitStep: Equatable, Sendable { case checking, pulling, submodules, building, assembling }
+public enum GitStep: Equatable, Sendable { case checking, pulling, submodules, configuring, building, assembling }
 
 /// Why an update from git stopped.
 public enum GitFailureKind: Equatable, Sendable {
@@ -230,8 +304,10 @@ public enum GitFailureKind: Equatable, Sendable {
     case notGit
     /// The tree has changes not committed: nothing was pulled.
     case dirty
-    /// CMake never configured a build folder: the build guide does that once.
+    /// CMake never configured a build folder (no longer said: the update sets one up).
     case noBuild
+    /// CMake could not set up the build folder (a library or tool it looks for is missing).
+    case configure
     /// git pull --ff-only failed (the branch went another way, no upstream, offline).
     case pull
     /// git submodule update failed.
@@ -256,6 +332,14 @@ public struct GitUpdateFailure: Error, Equatable {
 
     /// Whether nothing was changed: the tree and the build are as they were.
     public var untouched: Bool { kind != .submodules && kind != .build && kind != .toolkit }
+
+    /// Whether the build guide says how to put it right (a tool to install, CMake's setup).
+    public var guideHelps: Bool {
+        switch kind {
+        case .missingTools, .configure: return true
+        default: return false
+        }
+    }
 }
 
 /// What an update from git did: the commit before and after, and the engine it made.
@@ -268,7 +352,8 @@ public struct GitUpdateResult: Sendable {
 
 /// Pulls an engine checkout, builds its relinker and libraries and makes an engine of them:
 /// `git pull --ff-only`, `git submodule update --init --recursive`, `ninja -C <build> relinker
-/// libs`. Refuses a tree with changes not committed, and never configures a build folder itself.
+/// libs`. Refuses a tree with changes not committed. A checkout without a build folder gets one
+/// first, as the Mac guide sets it up (EngineCheckout.configureArguments), as on Windows and Linux.
 public final class EngineGit: @unchecked Sendable {
     public let checkout: EngineCheckout
     public let tools: DevTools
@@ -374,7 +459,6 @@ public final class EngineGit: @unchecked Sendable {
         onStep?(.checking)
         if !tools.missing.isEmpty { throw GitUpdateFailure(.missingTools(tools.missing)) }
         guard checkout.isGit else { throw GitUpdateFailure(.notGit) }
-        guard let build = checkout.buildFolder else { throw GitUpdateFailure(.noBuild) }
         let (statusCode, changes) = try run(tools.git, ["status", "--porcelain", "--untracked-files=no"], quiet: true, cancel: cancel)
         guard statusCode == 0 else { throw GitUpdateFailure(.notGit, EngineGit.tail(changes)) }
         let changed = changes.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -389,15 +473,35 @@ public final class EngineGit: @unchecked Sendable {
         let (subCode, subLines) = try run(tools.git, ["submodule", "update", "--init", "--recursive"], cancel: cancel, onLine: onLine)
         guard subCode == 0 else { throw GitUpdateFailure(.submodules, EngineGit.tail(subLines)) }
 
+        var configured = checkout
+        if checkout.buildFolder == nil {
+            onStep?(.configuring)
+            let made = checkout.build
+            let existed = FileManager.default.fileExists(atPath: made.path)
+            do {
+                let (configureCode, configureLines) = try run(tools.cmake, EngineCheckout.configureArguments, cancel: cancel, onLine: onLine)
+                guard configureCode == 0 else { throw GitUpdateFailure(.configure, EngineGit.tail(configureLines)) }
+            } catch {
+                // A setup that stopped half way leaves no cache behind to be taken for a build folder.
+                if existed {
+                    try? FileManager.default.removeItem(at: made.appendingPathComponent("CMakeCache.txt"))
+                } else {
+                    try? FileManager.default.removeItem(at: made)
+                }
+                throw error
+            }
+            configured = EngineCheckout.at(checkout.root) ?? checkout
+        }
+
         onStep?(.building)
-        let (buildCode, buildLines) = try run(tools.ninja, ["-C", build.path, "relinker", "libs"], cancel: cancel, onLine: onLine)
+        let (buildCode, buildLines) = try run(tools.ninja, ["-C", configured.build.path, "relinker", "libs"], cancel: cancel, onLine: onLine)
         guard buildCode == 0 else { throw GitUpdateFailure(.build, EngineGit.tail(buildLines)) }
 
         onStep?(.assembling)
         let after = try head(cancel)
         let toolkit: Toolkit
         do {
-            toolkit = try EngineGit.makeToolkit(from: checkout, vulkanFrom: vulkanFrom, in: folder, release: describe(cancel))
+            toolkit = try EngineGit.makeToolkit(from: configured, vulkanFrom: vulkanFrom, in: folder, release: describe(cancel))
         } catch {
             keep(error.localizedDescription)
             throw GitUpdateFailure(.toolkit, [error.localizedDescription])

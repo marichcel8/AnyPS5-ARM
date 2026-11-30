@@ -39,6 +39,8 @@ enum Entry {
                 if let play = launch.play { AppModel.received([DeepLink.play(play).url]) }
             }
         }
+        // The home screen's start animation plays in the launcher only, never in the previews or tests.
+        StartupIntro.enabled = true
         AnyPS5App.main()
     }
 }
@@ -89,13 +91,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// A call is left on the server before the app goes (waiting two seconds at most), so friends
-    /// do not keep a silent member.
+    /// Every quit comes through here (Cmd-Q, the window's close, Quit AnyPS5, an update's Restart
+    /// Now). As on Windows and Linux, the game playing is asked to close as Close Game does and
+    /// has its grace to save before it is ended, and a call is left on the server (three seconds
+    /// at most, the media server's close included), so friends do not keep a silent member. The
+    /// app goes once both are done, twenty seconds after the quit at the latest.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            guard let leaving = AppModel.beforeQuit?() else { return .terminateNow }
-            Task { @MainActor in
-                await leaving.value
+            // Games being unlocked or removed: the question first. Otherwise a paused relinker is
+            // cancelled, so none is left stopped.
+            if AppModel.terminateAsks?() == true { return .terminateCancel }
+            let steps = AppModel.beforeQuit?() ?? []
+            guard !steps.isEmpty else { return .terminateNow }
+            QuitWait.reply(afterAll: steps) {
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
             return .terminateLater
@@ -117,7 +125,7 @@ struct RootView: View {
 
     private var look: Look {
         // On battery or hot, Settings → Battery & Heat can turn the blur and the motion down.
-        Look.make(style: model.lookStyle, reduceTransparency: reduceTransparency || model.powerDimmed, offscreen: stillBackground != nil,
+        Look.make(style: model.lookStyle, reduceTransparency: reduceTransparency || model.preferences.reduceTransparency == true || model.powerDimmed, offscreen: stillBackground != nil,
                   reduceMotion: model.preferences.reducedMotion || systemReduceMotion || model.powerDimmed,
                   transparency: model.preferences.glassTransparency, seeThrough: stillBackground == nil || mockDesktop != nil)
     }
@@ -140,13 +148,27 @@ struct RootView: View {
                 // Offscreen there is no material to frost what a full-screen panel covers: the
                 // Glass look's renders blur it here instead, as the window's material does live.
                 .blur(radius: stillBackground != nil && look.glass && (model.overlay?.coversScreen == true || model.starting != nil) ? 30 * scale : 0)
+                // A PS1 game in the emulator host: over the home screen, under its menu and every
+                // other layer (RetroPlayView.swift).
+                if let play = model.retroPlay {
+                    RetroPlayView(play: play, host: play.host).id(ObjectIdentifier(play)).transition(.opacity)
+                }
                 overlays
                 if model.share.watching != nil {
                     ShareWatchView().transition(.opacity)
                 }
-                if let game = model.starting ?? model.fontWait {
-                    LaunchSplash(game: game)
-                        .transition(.opacity.combined(with: .scale(scale: 1.04)))
+                #if DEBUG
+                // A debug build's unchecked host says so where the game plays, over every layer.
+                if let play = model.retroPlay, play.unchecked { RetroUncheckedMark() }
+                #endif
+                if let game = model.starting ?? model.coverGame ?? model.fontWait {
+                    if model.showsCover(game) {
+                        // The console-style cover, as on Windows and Linux (StartCover.swift).
+                        StartCoverLayer(game: game).transition(.opacity)
+                    } else {
+                        LaunchSplash(game: game)
+                            .transition(.opacity.combined(with: .scale(scale: 1.04)))
+                    }
                 }
                 if let call = model.ringing, model.pairing == nil {
                     RingingCard(call: call)
@@ -187,8 +209,11 @@ struct RootView: View {
             Input.shared.shortcutHandler = { [weak model] action, hold in model?.shortcut(action, hold: hold) }
             Input.shared.activity = { [weak model] in (model?.changeCount ?? 0) &+ Sounds.shared.requests }
             Input.shared.rightClickHandler = { [weak model] in model?.homeRightClick() ?? false }
+            Input.shared.pointerDownHandler = { [weak model] in model?.onInput?() }
             Input.shared.menuHandler = { [weak model] in model?.homeRightClick() ?? false }
             Input.shared.escapeHandler = { [weak model] in model?.escape() ?? false }
+            Input.shared.gameKeys = { [weak model] event in model?.retroKey(event) ?? false }
+            Input.shared.gameScreen = { [weak model] in model?.retroInGame ?? false }
             Input.shared.sideButtonHandler = { [weak model] button in
                 switch button {
                 case .back: model?.mouseBack()
@@ -204,13 +229,13 @@ struct RootView: View {
         }
     }
 
-    private var subtitleKey: T.Key {
+    private var subtitleText: String {
         switch model.overlay {
-        case .confirmUninstall: return .uninstallConfirm
-        case .controls: return .controls
-        case .advanced: return .advancedTitle
-        case .updateChoice: return .updateChoiceText
-        default: return .gameSettings
+        case .confirmUninstall: return AppModel.uninstallAsks
+        case .controls: return T.text(.controls)
+        case .advanced: return T.text(.advancedTitle)
+        case .updateChoice: return T.text(.updateChoiceText)
+        default: return T.text(.gameSettings)
         }
     }
 
@@ -225,9 +250,19 @@ struct RootView: View {
                 SidePanel(title: TPrep.text(.noSpaceTitle), subtitle: game.name + " · " + TPrep.text(.noSpaceSubtitle))
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
+        case .joinBlocked:
+            if let block = model.joinBlock {
+                SidePanel(title: PT.text(.blockedTitle), subtitle: block.hostName + " · " + block.gameName)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        case .joinOrHost:
+            if let choice = model.joinChoice {
+                SidePanel(title: choice.game.name, subtitle: PT.format(.askJoin, choice.name))
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         case .gameSettings, .confirmUninstall, .controls, .advanced, .updateChoice:
             if let game = model.selectedGame {
-                SidePanel(title: model.overlay == .confirmUninstall ? T.text(.uninstall) : game.name, subtitle: T.text(subtitleKey))
+                SidePanel(title: model.overlay == .confirmUninstall ? T.text(.uninstall) : game.name, subtitle: subtitleText)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         case .gameFiles:
@@ -291,8 +326,9 @@ struct RootView: View {
             if let game = model.selectedGame {
                 Gallery(game: game, shots: model.galleryShots).transition(.opacity.combined(with: .scale(scale: 1.03)))
             }
-        case .quickMenu, .closeGame, .homeMenu, .profileMenu, .confirmQuit, .launcherReport:
-            GameMenuCard().id(model.overlay == .homeMenu ? "home" : model.overlay == .profileMenu ? "options" : model.overlay == .confirmQuit ? "quit" : model.overlay == .launcherReport ? "report" : "game").transition(.opacity)
+        case .quickMenu, .closeGame, .homeMenu, .profileMenu, .confirmQuit, .launcherReport, .confirmDeleteGame, .confirmCancelUnlock, .confirmQuitUnlocks, .retroMenu, .retroOverwriteState:
+            GameMenuCard().id(model.overlay == .homeMenu ? "home" : model.overlay == .profileMenu ? "options" : model.overlay == .confirmQuit ? "quit" : model.overlay == .launcherReport ? "report" : model.overlay == .confirmDeleteGame ? "delete"
+                : model.overlay == .confirmCancelUnlock ? "cancel-unlock" : model.overlay == .confirmQuitUnlocks ? "quit-unlocks" : "game").transition(.opacity)
         case .profilePicker:
             ProfilePickerView().transition(.opacity.combined(with: .scale(scale: 1.02)))
         case .addProfile:
@@ -305,7 +341,8 @@ struct RootView: View {
     }
 }
 
-/// Shown from the press of Play until the game's window appears, like the console's start screen.
+/// Shown from the press of Play until the game's window appears when its Start animation is off
+/// (the cover takes its place when it is on, StartCover.swift).
 struct LaunchSplash: View {
     let game: Game
     @EnvironmentObject private var model: AppModel

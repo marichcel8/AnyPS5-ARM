@@ -40,8 +40,12 @@ struct Preferences: Codable, Equatable {
     /// Which releases the update check offers (Updates.Channel); nil is Stable.
     var updateChannel: String?
     var hideWhilePlaying = false
+    /// Glass as solid surfaces, Settings › Appearance; nil means off. macOS's own setting does the same.
+    var reduceTransparency: Bool?
     /// The party's voice sends only while the talk key is held; nil means off (open microphone).
     var pushToTalk: Bool?
+    /// WebRTC's noise suppression on the microphone in calls; nil means on.
+    var noiseSuppression: Bool?
     /// The key that talks (Party › Talk key); nil is ⌥V (TalkKey.standard).
     var talkKey: KeyChord?
     /// A session friends can join while a game runs; nil means on.
@@ -57,6 +61,10 @@ struct Preferences: Codable, Equatable {
     var discordPresence: Bool?
     /// A Join button with it, opening the party's or share play's join code page; nil means on.
     var discordJoin: Bool?
+    /// The Now playing card in the quick menu (NowPlaying.swift); nil means on.
+    var nowPlayingCard: Bool?
+    /// Friends on AnyTogether see the title and artist playing; nil means off.
+    var nowPlayingShare: Bool?
     /// Keeping the last seconds of the game playing, to save as a clip (Create, ⌥F12 or the
     /// phone); nil means off. clipLength is in seconds, nil for 30.
     var clips: Bool?
@@ -116,6 +124,35 @@ struct Preferences: Codable, Equatable {
     var engineGitBeforePlay: Bool?
     /// Settings → Game Library: new games unlocked in the background (PrepareQueue); nil means on.
     var prepareNewGames: Bool?
+    /// Settings › Library › Emulator games: the games folders' PS1, PS2 and PS3 discs are listed
+    /// too, for the emulators in Settings › Emulators. nil means off, so a PS5-only library is
+    /// scanned as before. The same keys as AnyPS5 Desktop's settings.
+    var retroLibrary: Bool?
+    /// The emulator chosen for each console (ps1, ps2, ps3): the application or program picked,
+    /// by its path; nil for none.
+    var retroEmulators: [String: String]?
+    /// Settings › Emulators › Show as folders: a console's games in one tile on Home; nil means off.
+    var showRetroFolders: Bool?
+    /// Settings › Emulators › Run PS1 games in the separate host: a PS1 disc plays in the
+    /// launcher's window through the emulator host (RetroHostPlay.swift); nil means off. It acts
+    /// only where a host is found.
+    var retroHostPs1: Bool?
+    /// Settings › Emulators › Run PS2 games in the separate host, shown only where the host has
+    /// LRPS2 beside it; nil means off.
+    var retroHostPs2: Bool?
+    /// The emulator host's volume in percent and whether it is muted, as the player last set them
+    /// in the game's menu; nil for 100 and not muted. Every PS1 game in the host starts with them.
+    var retroHostVolume: Int?
+    var retroHostMuted: Bool?
+    /// The SwanStation options the player chose in the game's menu, by key, given to every PS1
+    /// game the host starts (protocol.md "start": `options`).
+    var retroHostOptions: [String: String]?
+    /// The core options the player chose in a game's menu that are kept for that game only
+    /// (`RetroGraphics.perGameKeys`: PS1 widescreen), by the game's title ID, then by key.
+    var retroHostGameOptions: [String: [String: String]]?
+    /// What the Auto Optimizer learned of each PS1 game's internal resolution on this Mac, by the
+    /// game's title ID (`RetroAutoMemory`); nil for nothing yet. Never sent anywhere.
+    var retroHostAuto: RetroAutoMemories?
     /// The window full screen at start (WindowStart): nil the first time, then as it was left.
     var fullScreen: Bool?
     /// Settings → Behaviour → Pause Game When Opening the Menu: nil means on.
@@ -128,6 +165,9 @@ struct Preferences: Codable, Equatable {
     /// Settings › Default Display, for every game that leaves its display at Default; nil until
     /// changed (the built-in values). Machine-wide, like the game settings.
     var displayDefaults: DisplayDefaults?
+    /// The file's format (DisplayDefaults.preferencesVersion), written by every save. nil in a
+    /// file an older launcher wrote, whose Default Display read(_:) takes by the older rule.
+    var preferencesVersion: Int?
     var lastPlayed: [String: Date] = [:]
 
     var accentColor: Color { (accent ?? theme.defaultAccent).color }
@@ -142,11 +182,21 @@ struct Preferences: Codable, Equatable {
     }
 
     static let key = "AnyPS5.preferences.v1"
+    static let version = DisplayDefaults.preferencesVersion
 
     static func load() -> Preferences {
-        guard let data = UserDefaults.standard.data(forKey: key), var saved = try? JSONDecoder().decode(Preferences.self, from: data) else { return firstStart() }
+        guard let data = UserDefaults.standard.data(forKey: key), let saved = read(data) else { return firstStart() }
+        return saved
+    }
+
+    /// A saved file as the launcher uses it, nil when it does not decode.
+    static func read(_ data: Data) -> Preferences? {
+        guard var saved = try? JSONDecoder().decode(Preferences.self, from: data) else { return nil }
         // One games folder from an older launcher becomes a list of one.
         saved.libraryFolders = saved.libraryFolders
+        // A file from before Full Screen was built in follows it unless Window was chosen.
+        saved.displayDefaults = DisplayDefaults.fromPreferences(saved.displayDefaults, version: saved.preferencesVersion)
+        saved.preferencesVersion = version
         return saved
     }
 
@@ -155,17 +205,25 @@ struct Preferences: Codable, Equatable {
     /// English when it has none of them.
     static func firstStart(preferred: [String] = Locale.preferredLanguages) -> Preferences {
         var preferences = Preferences()
+        preferences.preferencesVersion = version
         if let code = LanguageFiles.match(preferred, codes: Language.allCases.map(\.code)), let language = Language(rawValue: code) {
             preferences.language = language
         }
         return preferences
     }
 
-    func save() {
-        // Every game's display keys as before, so an older launcher still reads the file.
+    /// The file save() writes: the current format, and every game's display keys as before, so
+    /// an older launcher still reads it.
+    func encoded() -> Data? {
+        var current = self
+        current.preferencesVersion = Self.version
         let encoder = JSONEncoder()
         encoder.userInfo[GameSettings.legacyDisplayKeys] = true
-        if let data = try? encoder.encode(self) { UserDefaults.standard.set(data, forKey: Preferences.key) }
+        return try? encoder.encode(current)
+    }
+
+    func save() {
+        if let data = encoded() { UserDefaults.standard.set(data, forKey: Preferences.key) }
     }
 }
 
@@ -176,8 +234,12 @@ enum GameState: Equatable {
     case installing(step: Installer.Step, fraction: Double)
     case failed(String)
     case installed(outdated: Bool)
+    /// A disc whose console has no emulator chosen yet (Settings › Emulators).
+    case needsEmulator
     case starting
     case running
+    /// Stop asked it to close: it may still be saving (GameStop.swift).
+    case stopping
 }
 
 enum HomeFocus: Equatable {
@@ -186,6 +248,9 @@ enum HomeFocus: Equatable {
     case notice(Int)
     case tiles
     case actions(Int)
+    /// The profile picture at the top bar's end and the list under it (ProfileSwitcher.swift):
+    /// 0 the picture, then the other profiles, then Add Profile.
+    case switcher(Int)
 }
 
 extension Overlay {
@@ -207,12 +272,20 @@ enum Overlay: Equatable {
     case library
     case log
     case confirmUninstall
+    /// Game Settings › Delete game: the game's own files off the disk, asked first (HomeMenus.swift).
+    case confirmDeleteGame
     /// Play on a game an older toolkit made: update it first, or play it as it is.
     case updateChoice
     /// AnyTogether no longer answers this launcher's version: update (UpdateRequired.swift).
     case updateRequired
     /// An unlock that did not start for want of room (spaceShortage): how much, and what to do.
     case noSpace
+    /// A join held back by a different game version or engine build (joinBlock): what differs,
+    /// both builds whole, and what gets past it.
+    case joinBlocked
+    /// Play on a game someone the user knows already plays (joinChoice): join theirs, or start
+    /// one's own.
+    case joinOrHost
     case controls
     case trophies
     case advanced
@@ -264,10 +337,19 @@ enum Overlay: Equatable {
     case quickMenu
     /// PS held in a game: "Close <game>?".
     case closeGame
+    /// PS in a PS1 game playing in the emulator host (RetroHostPlay.swift): the game paused under
+    /// Resume, its discs, its options, the volume and Close game.
+    case retroMenu
+    /// Save state in that menu on a slot that holds a state: "Overwrite slot N?", Cancel first.
+    case retroOverwriteState
     /// PS held in the launcher: Switch Profile, Quit AnyPS5.
     case homeMenu
     /// Esc on the home screen: "Quit AnyPS5?", Cancel first.
     case confirmQuit
+    /// The small Cancel button of an unlock: "Cancel the unlock of <game>?", Keep going first.
+    case confirmCancelUnlock
+    /// Quitting while games are unlocked or removed: Go back, or Cancel and quit.
+    case confirmQuitUnlocks
     /// The launcher's own crash or stall last time: Send Report, Not Now (LauncherReport.swift).
     case launcherReport
     /// "Who's playing?": the profiles' tiles and Add Profile (Profiles.swift).
@@ -336,11 +418,28 @@ final class AppModel: ObservableObject {
     @Published var engineGit = EngineGitState()
     var engineGitCancel: UnpackCancel?
     /// A game is being unlocked or prepared, or waits to be: the engine it uses must stay as it is.
-    var unlockBusy: Bool { installer != nil || preparer != nil || !queue.isEmpty }
+    var unlockBusy: Bool { installer != nil || !parked.isEmpty || preparer != nil || !queue.isEmpty }
     @Published var selected = 0 {
-        didSet { if selected != oldValue { selectionMoved(from: oldValue) } }
+        didSet {
+            if selected != oldValue {
+                selectionMoved(from: oldValue)
+                scheduleRetroHostCheck()
+            }
+            // A game selected from anywhere but Home's rows shows inside its console's folder; a
+            // scan that keeps the selection where it was leaves the folder as it is.
+            if !anchoringHome, selected != oldValue {
+                let folder = showsRetroFolders && games.indices.contains(selected) ? games[selected].retro?.platform : nil
+                if homeRetroFolder != folder { homeRetroFolder = folder }
+            }
+        }
     }
+    /// The console folder open on Home, its games in the row under it (RetroHomeFolders.swift).
+    @Published var homeRetroFolder: RetroPlatform?
+    /// Home's rows are moving the selection themselves, the folder with it.
+    var anchoringHome = false
     @Published var focus = HomeFocus.tiles
+    /// Home's profile picture and the list of the other profiles under it (ProfileSwitcher.swift).
+    @Published var profileSwitcher = ProfileSwitcherState()
     @Published var overlay: Overlay? {
         didSet {
             if oldValue != overlay {
@@ -349,13 +448,20 @@ final class AppModel: ObservableObject {
                 if let overlay, [.friends, .party, .profile].contains(overlay), togetherUser != nil, identityBook.learnedAt != nil, identityBook.stale() { refreshFriends() }
                 askingRow = nil
                 if overlay == nil { offerLauncherReportSoon() }
+                // The Now playing card reads the players only while the quick menu shows it.
+                if overlay == .quickMenu || oldValue == .quickMenu { followNowPlaying() }
                 if rowEditor.editing != nil { rowEditor.stop() }
                 if typingRow != nil { typingRow = nil }
                 if shortcutCapture != nil { endShortcutCapture() }
                 if capturingTalkKey { endTalkKeyCapture() }
             }
+            // A menu opened over the cover (PS): it goes rather than hide a menu that takes the
+            // presses, and the panel over the game is let go, as on Windows and Linux.
+            if overlay != nil, starting == nil { dropCover() }
             // The controller test takes the pads' buttons: only PS acts while it is open.
             Input.shared.testing = overlay == .controllerTest
+            // A layer over a PS1 game in the emulator host pauses it; the game back in front resumes it.
+            syncRetroMenu()
         }
     }
     @Published var panelCategory = 0
@@ -430,6 +536,10 @@ final class AppModel: ObservableObject {
     @Published var galleryIndex = 0
     /// One screenshot over the whole screen, instead of the grid.
     @Published var galleryViewing = false
+    /// The trophy list a picture of it opened the gallery from, to go back to.
+    var galleryFrom: Int?
+    /// The picture taken when each trophy of the selected game was earned, by trophy id.
+    @Published var trophyShots: [String: URL] = [:]
     /// What the mouse's Forward button opens again (BackForward.swift).
     var forwardStep: ForwardStep?
     /// The launcher's own crash or stall last time, until offered (LauncherReport.swift).
@@ -442,8 +552,17 @@ final class AppModel: ObservableObject {
     @Published private(set) var progress: [String: (Installer.Step, Double)] = [:]
     @Published private(set) var queue: [String] = []
     @Published private(set) var failures: [String: String] = [:]
+    /// Stop asked the game playing to close: its tile reads Closing the game until it is gone, and
+    /// `gameStopWatch` ends it after `gameStopGrace` if it still is not (GameStop.swift).
+    @Published var stopping = false
+    var gameStopWatch: Task<Void, Never>?
+    var gameStopGrace: Duration = .seconds(8)
+    /// Asking a game to close, and ending it now; replaced in tests.
+    var askGameToClose: (NSRunningApplication) -> Bool = { $0.terminate() }
+    var endGame: (NSRunningApplication) -> Void = { $0.forceTerminate() }
     @Published private(set) var running: (game: Game, app: NSRunningApplication)? {
         didSet {
+            scheduleRetroHostCheck()
             guard (oldValue == nil) != (running == nil) else { return }
             prepareSoon()
             // A game takes the phones' pads alone; without one they move around the launcher.
@@ -452,8 +571,117 @@ final class AppModel: ObservableObject {
     }
     /// The game from the press of Play until its first window shows.
     @Published private(set) var starting: Game? {
-        didSet { if (oldValue == nil) != (starting == nil) { prepareSoon() } }
+        didSet {
+            if (oldValue == nil) != (starting == nil) { prepareSoon() }
+            // Another game starting lets the kept emulator host go (RetroHostPlay.swift).
+            scheduleRetroHostCheck()
+        }
     }
+    /// The game whose cover stays up after its window showed, until the window has settled
+    /// (StartCover.swift), as on Windows and Linux. Apart from `starting`, which means the game
+    /// has no window yet to everything that reads it.
+    @Published var coverGame: Game?
+    /// The cover's panel is over the game: the launcher's own cover went at once, without a fade.
+    @Published var coverHandedOver = false
+    /// The start's Start animation, from the press of Play until the game's window shows.
+    var startCover: StartCoverChoice?
+    /// The hand-off running now: a menu opening over the cover or the game ending lets it go.
+    var coverTurn: StartCoverTurn?
+    /// The cover's timings, Desktop's; shorter in the tests.
+    var coverTiming = StartCoverTiming.standard
+    /// Whether the game's process is still there, where its window is (the screen's top left
+    /// corner is 0, 0) and the game given the front; replaced in tests.
+    var gameAlive: (pid_t) -> Bool = { AppModel.isAlive($0) }
+    var gameWindowFrame: (pid_t) -> CGRect? = { AppModel.windowFrame(of: $0) }
+    var bringGameFront: @MainActor (NSRunningApplication) -> Void = { app in
+        NSApp.yieldActivation(to: app)
+        app.activate()
+    }
+    /// The cover over the game's screen, from its window's frame; nil where it cannot be shown.
+    var makeCoverSurface: @MainActor (Game, Color, CGRect) -> StartCoverSurface? = { StartCoverPanel.make(game: $0, accent: $1, window: $2) }
+
+    /// The emulator playing a disc (StandaloneEmulators.swift). Apart from `running`, which is a
+    /// PS5 game's own process: what follows that one (AnyTogether's presence and play sessions,
+    /// Discord, Play Together, Remote Play, broadcasts, share play, clips, trophies, save sync)
+    /// never sees an emulator game.
+    @Published private(set) var emulator: (game: Game, run: EmulatorRun)? {
+        didSet {
+            if (oldValue == nil) != (emulator == nil) { prepareSoon() }
+            scheduleRetroHostCheck()
+        }
+    }
+    /// Counts the emulator starts and the ones given up: a start whose turn has passed is ended
+    /// when its emulator comes up after all.
+    private var emulatorTurn = 0
+    /// Stop ended the emulator: its exit code is not told.
+    var emulatorStopped = false
+    /// Starts an emulator's program with its arguments, its output in the log; replaced in tests.
+    var startEmulator: @Sendable (URL, [String], URL) async throws -> EmulatorRun = { try EmulatorProcess.start(executable: $0, arguments: $1, log: $2) }
+    /// Asks for an emulator's application or program in place of the file panel (the tests);
+    /// nil from it when the choice was given up.
+    var pickEmulator: ((String) throws -> URL?)?
+    /// The program each chosen emulator starts, by the path chosen (StandaloneEmulators.swift).
+    var emulatorPrograms: [String: URL] = [:]
+    /// Where the downloaded emulator host lives (RetroHostDownload.swift); the tests give a folder
+    /// of their own before the download is first used.
+    var retroHostRoot = RetroHostStore.defaultRoot
+    /// The keys a host release must be signed with: the built-in ones; the tests give the fixture's.
+    var retroHostKeys: [ReleaseSigning.Key]?
+    /// Where the host's releases are read: GitHub in the running launcher, nothing in the tests
+    /// unless they give one.
+    var retroHostReleases: (@Sendable () async throws -> [RetroHostUpstreamRelease])?
+    /// Where Settings › About reads the launcher's contributors: GitHub in the running launcher,
+    /// nothing in the tests unless they give one (then the owner alone).
+    var contributorsSource: (@Sendable () async -> [GithubContributors.Person])?
+    /// The contributors once GitHub answered (AboutCredits.swift).
+    @Published var contributors: [GithubContributors.Person]?
+    var contributorsAsked = false
+    /// The face the keys and the pad are on in About's credits: 0 the owner, then the others.
+    @Published var contributorFace = 0
+    /// How the host's files are fetched; the tests answer them from a fake GitHub.
+    var retroHostSession: URLSessionConfiguration = .default
+    /// The PS1 emulator host as a download in Settings › Emulators, made on first use.
+    lazy var retroHostDownload = RetroHostDownloads(
+        app: self, store: RetroHostStore(root: retroHostRoot, keys: retroHostKeys), releases: retroHostReleases,
+        configuration: retroHostSession)
+    /// The unchecked host of a debug build (`ANYPS5_RETRO_HOST`), looked for once, since the
+    /// environment that names it does not change while the launcher runs; always nil in a release.
+    lazy var retroHostUnchecked: RetroHostInstall? = RetroHostLocator.runsUncheckedHosts ? RetroHostInstall.locate() : nil
+    /// A PS1 game playing in the launcher's window through the emulator host (RetroHostPlay.swift).
+    @Published var retroPlay: RetroPlay?
+    /// The emulator host of the last PS1 game, kept for the next one.
+    let retroHostKeeper = RetroHostKeeper()
+    /// How often a PS1 game in the host is asked its `status`; tests ask by hand.
+    var retroStatusEvery: Duration = .milliseconds(500)
+    /// How often the Auto Optimizer judges a PS1 game's last status; tests judge by hand.
+    var retroAutoEvery: Duration = RetroAutoRules.window
+    /// The clock the Auto Optimizer times a PS1 game's play by, from its start; nil for the real
+    /// one, and tests move one by hand.
+    var retroAutoClock: (() -> Duration)?
+    /// The height in pixels of the view a game in the host is shown in, which caps the internal
+    /// resolution the Auto Optimizer chooses (`retroAutoDisplayNeed`); nil for the launcher's window.
+    var retroDisplayHeight: (() -> Double)?
+    /// Starts one emulator host with the player's volume; `checked` is a signed release's check,
+    /// whose files the host holds until it exits. Tests give a fake session.
+    var openRetroHost: (RetroHostInstall, RetroHostChecked?, Double, Bool) async throws -> RetroHostSession = { install, checked, volume, muted in
+        try await RetroHostClientSession.start(command: [install.host], checked: checked, volume: volume, muted: muted)
+    }
+    /// The controllers and motors a PS1 game in the host plays with; nil for the launcher's own
+    /// (Controllers.shared), which the tests replace.
+    var retroPads: RetroPadReader?
+    var retroPadMotors: RetroPadMotors?
+    /// The keys held while a PS1 game in the host is on its own screen, by name (Controls.keyName).
+    var retroKeysHeld: Set<String> = []
+    var retroHostCheckPending = false
+    /// The PS1 BIOS and memory cards, in retro/ of the launcher's own folder; the tests give theirs.
+    var retroFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AnyPS5/retro")
+    /// Opens a folder in Finder; the tests record it instead.
+    var openRetroFolder: ((URL) -> Void)?
+    /// A game or an emulator plays, or one is starting, or a PS1 game plays in the emulator host.
+    var playing: Bool { running != nil || emulator != nil || starting != nil || retroPlay != nil }
+    /// The game playing, a PS5 game, a disc in its emulator, or a PS1 game in the emulator host
+    /// until it is over.
+    var playingGame: Game? { running?.game ?? emulator?.game ?? retroPlay.flatMap { $0.over ? nil : $0.game } }
 
     /// A game starting or ending: the background preparation stops for it or goes on, once the
     /// change has settled.
@@ -506,7 +734,9 @@ final class AppModel: ObservableObject {
     var steamLaunch: SteamLaunch { Self.steamLaunch }
     /// The game a Steam shortcut started: the launcher quits when it ends well, so Steam sees it end.
     var steamQuitAfter: String?
-    @Published var active = true
+    @Published var active = true {
+        didSet { if active != oldValue { retroFocusChanged() } }
+    }
     @Published private(set) var rosettaMissing = false
     @Published private(set) var logText = ""
     @Published var translocated = AppLocation.isTranslocated
@@ -523,6 +753,9 @@ final class AppModel: ObservableObject {
     @Published var checkingEngines = false
     /// How far each release's toolkit download is.
     @Published var engineDownloads: [String: Double] = [:]
+    /// The releases whose last download failed: how far it had come and why, said on the row until
+    /// the next try, which carries on from the part kept.
+    @Published var engineFailures: [String: (fraction: Double, message: String)] = [:]
     /// The custom toolkit folder, when it holds a toolkit.
     @Published var customToolkit: Toolkit?
     /// The Noto fonts inside the app (SystemFontsPanel.swift).
@@ -536,11 +769,35 @@ final class AppModel: ObservableObject {
     @Published var cjkInstalled = false
     /// The game waiting for those fonts before it starts.
     @Published var fontWait: Game?
+    /// Something to do at the next key, button or click, once (the start animation finishing).
+    var onInput: (@MainActor () -> Void)?
     var cjkWaiters: [@MainActor (Bool) -> Void] = []
+    /// The oldest macOS each unlocked game's libraries need, by bundle and engine (requiredSystem(of:bundle:)).
+    private var bundleSystems: [String: SystemMinimum.Version?] = [:]
     /// Where each start's lines begin in the game's log, until the fonts it opened are known.
     var fontLogOffsets: [String: UInt64] = [:]
     var fontWatch: Task<Void, Never>?
-    private var installer: Installer?
+    /// The unlock that has the running place, and its game.
+    private var installer: UnlockWork?
+    private var installerID: String?
+    /// Unlocks paused by hand that stepped aside so the next one could start: game id to its
+    /// installer, frozen until Resume (or Cancel).
+    private var parked: [String: UnlockWork] = [:]
+    /// Unlocks the user paused (UnlockStrings.swift): the relinker stands still until Resume.
+    @Published private(set) var handPaused: Set<String> = []
+    /// Parked unlocks whose Resume was pressed while another one runs: they wait their turn, so
+    /// only one unlock works at a time.
+    @Published private(set) var resumeWaiting: [String] = []
+    /// Unlocks being stopped for good, until their work has ended.
+    @Published private(set) var cancelling: Set<String> = []
+    /// The unlock the cancel question (Overlay.confirmCancelUnlock) is about.
+    @Published var cancelAsking: Game?
+    /// Starts the queue's next unlock in place of the relinker; the tests set it.
+    var unlockStarter: ((Game, @escaping (Result<URL, Error>) -> Void) -> UnlockWork)?
+    /// Ends the app after Cancel and quit; the tests keep it.
+    var terminateApp: () -> Void = { NSApp.terminate(nil) }
+    /// Cancel and quit was answered: the next terminate goes through without asking.
+    private(set) var quitConfirmed = false
     /// New games prepared in the background (PrepareQueue) and the unlock doing it.
     @Published private(set) var prepare = PrepareQueue()
     private var preparer: Installer?
@@ -575,6 +832,8 @@ final class AppModel: ObservableObject {
     var settlesSelection: Bool
     private var settleTask: Task<Void, Never>?
     let discord = DiscordPresence(applicationID: DiscordPresence.applicationID)
+    /// What Spotify or Music plays, for the quick menu's card and for friends (NowPlaying.swift).
+    let nowPlaying = NowPlayingCenter()
     private var starts: [String: Date] = [:]
     private(set) var remote: RemoteServer?
     /// iPhones on a cable reach the phone server through it, with no Wi-Fi.
@@ -616,14 +875,15 @@ final class AppModel: ObservableObject {
     /// The Mac's power and the battery and heat profiles in force (PowerWatch.swift).
     let power = PowerWatch()
 
-    init(preferences: Preferences? = nil) {
+    /// `vault` stands in for the Keychain in the tests.
+    init(preferences: Preferences? = nil, vault: SecretVault? = nil) {
         self.persists = preferences == nil
         self.settlesSelection = preferences == nil
         let loaded = preferences ?? Preferences.load()
         self.preferences = loaded
         // Profiles: a launcher set up before them becomes its first profile at once, its session
         // moving from the old file into that profile's Keychain item.
-        let vault: SecretVault = preferences == nil ? KeychainVault() : MemoryVault()
+        let vault: SecretVault = vault ?? (preferences == nil ? KeychainVault() : MemoryVault())
         self.vault = vault
         let legacyUser = preferences == nil ? TokenStore(file: TokenStore.legacyFile).user : nil
         profiles = ProfileStore(folder: preferences == nil ? ProfileStore.defaultFolder : FileManager.default.temporaryDirectory.appendingPathComponent("AnyPS5-preview-profiles-\(UUID().uuidString)"),
@@ -643,14 +903,18 @@ final class AppModel: ObservableObject {
         // Settings → Game Presets of the profile playing.
         loadGamePresets()
         if persists {
-            // An offline profile keeps its session (if it has one) unused.
-            togetherUser = currentProfile?.mode == .offline ? nil : together.user
             DispatchQueue.main.async { [weak self] in self?.startFamily() }
-            // With the picker up, the socket waits for the profile picked.
+            // With the picker up, the session is read for the profile picked. Else the profile
+            // playing's, off the main thread (readSession), then the socket; an offline profile
+            // keeps its session (if it has one) unused.
             if profiles.launchScreen == .picker && self.preferences.onboarded {
                 DispatchQueue.main.async { [weak self] in self?.openProfilePicker(atLaunch: true) }
-            } else if togetherUser != nil {
-                DispatchQueue.main.async { [weak self] in self?.startTogetherSocket() }
+            } else if currentProfile?.mode != .offline {
+                readSession { [weak self] user in
+                    guard let self, self.togetherUser == nil, let user else { return }
+                    self.togetherUser = user
+                    self.startTogetherSocket()
+                }
             }
         }
         apply()
@@ -658,15 +922,22 @@ final class AppModel: ObservableObject {
         startPowerWatch()
         if persists { loadEngines(); loadProfilePicture(); watchFullScreen(); watchLauncher() }
         if persists {
+            // Away from the launcher with no game, the card's words go to Notification Center.
+            SystemNotices.shared.start(gamePlaying: { [weak self] in self?.playing ?? false }, opened: { [weak self] in self?.bringLauncherFront() })
+        }
+        if persists { retroHostReleases = { try await RetroHostStore.releases() } }
+        if persists { contributorsSource = { await GithubContributors.fetch() } }
+        if persists {
             // Online play's packets ride WebRTC data channels; their signals go out on the socket.
             OnlinePlayHost.configure(transport: { OnlinePeerMesh(context: $0) }, signal: { [weak self] to, device, session, kind, data in
                 DispatchQueue.main.async { self?.togetherSocket?.signal(to: to, device: device, gameSession: session, kind: kind, json: data) }
             })
             AppModel.opener = { [weak self] urls in self?.open(urls) }
+            AppModel.terminateAsks = { [weak self] in self?.terminateAsks() ?? false }
             AppModel.beforeQuit = { [weak self] in
                 // A ready update goes in as the launcher quits: the next launch is the new version.
                 self?.placeUpdate(relaunch: false)
-                return self?.leaveTogetherOnQuit()
+                return self?.quitSteps() ?? []
             }
             let waiting = AppModel.pending
             AppModel.pending = []
@@ -693,11 +964,13 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated { self?.active = false }
         }
         // Unlocks going on stop with the launcher; a relinker paused for a game would otherwise
-        // stay stopped.
+        // stay stopped. An engine build's git, CMake and Ninja end with it too, as on Windows and
+        // Linux: after the game, which the app delegate's quitSteps closed first.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.preparer?.cancel()
                 self?.installer?.cancel()
+                ChildProcesses.endAll()
                 // Quit as it should: no crash to offer next time.
                 LauncherWatch.shared.quitting()
             }
@@ -760,9 +1033,10 @@ final class AppModel: ObservableObject {
             let prefix = folder.standardizedFileURL.path + "/"
             return GameLibrary.FolderStatus(url: folder, connected: there, games: there ? games.filter { $0.folder.standardizedFileURL.path.hasPrefix(prefix) }.count : 0)
         }
-        installedRecords = Dictionary(uniqueKeysWithValues: games.compactMap { game in Installer.record(of: Installer.bundle(for: game, root: root)).map { (game.id, $0) } })
+        installedRecords = Dictionary(uniqueKeysWithValues: games.filter { $0.retro == nil }.compactMap { game in Installer.record(of: Installer.bundle(for: game, root: root)).map { (game.id, $0) } })
         for game in games {
-            sizes[game.id] = GameLibrary.size(of: game.folder)
+            sizes[game.id] = game.files.map { files in files.reduce(Int64(0)) { $0 + GameLibrary.size(of: $1) } } ?? GameLibrary.size(of: game.folder)
+            guard game.retro == nil else { continue }
             trophies[game.id] = Trophies.load(game, bundle: Installer.bundle(for: game, root: root), languages: trophyLanguages(game))
             trophiesRead.insert(game.id)
         }
@@ -770,6 +1044,17 @@ final class AppModel: ObservableObject {
 
     func previewProgress(_ game: Game, step: Installer.Step, fraction: Double) {
         progress[game.id] = (step, fraction)
+    }
+
+    /// Puts `game` in the unlock queue as Unlock does, without the engine and room checks: the
+    /// tests start it through `unlockStarter`.
+    func previewQueueUnlock(_ game: Game) {
+        queue.append(game.id)
+        startNext()
+    }
+
+    func previewRunning(_ game: Game, app: NSRunningApplication) {
+        running = (game, app)
     }
 
     func previewStarting(_ game: Game) {
@@ -951,13 +1236,13 @@ final class AppModel: ObservableObject {
     /// restart waits for it to close.
     func restartForUpdate() {
         guard readyUpdate != nil else { return }
-        switch UpdateRestart.decide(gameRunning: running != nil || starting != nil) {
+        switch UpdateRestart.decide(gameRunning: playing) {
         case .afterGame:
             restartAfterGame = true
         case .now:
             restartAfterGame = false
             guard placeUpdate(relaunch: true) else { return }
-            NSApp.terminate(nil)
+            terminateWithoutAsking()
         }
     }
 
@@ -991,7 +1276,7 @@ final class AppModel: ObservableObject {
         guard restartAfterGame else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(5))
-            guard self.restartAfterGame, self.running == nil, self.starting == nil else { return }
+            guard self.restartAfterGame, !self.playing else { return }
             self.restartForUpdate()
         }
     }
@@ -1015,10 +1300,10 @@ final class AppModel: ObservableObject {
 
     /// The selected game's song while the launcher is in front and idle, silence otherwise.
     private func updateMusic() {
-        let quiet = !preferences.onboarded || !active || running != nil || starting != nil || musicVolume == 0 || launcherVolume == 0
+        let quiet = !preferences.onboarded || !active || playing || musicVolume == 0 || launcherVolume == 0
         let ownMusic = preferences.menuMusicFile.map { URL(fileURLWithPath: $0) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
         let menuMusic = activeDesign.flatMap { themes.file($0.music, of: $0) } ?? ownMusic
-        ThemeMusic.shared.play(quiet ? nil : selectedGame, fallback: quiet ? nil : menuMusic)
+        ThemeMusic.shared.play(quiet ? nil : homePreviewGame, fallback: quiet ? nil : menuMusic)
     }
 
     var accent: Color { activeDesign.map { Color(rgb: $0.accentRGB) } ?? preferences.accentColor }
@@ -1042,6 +1327,9 @@ final class AppModel: ObservableObject {
     @Published var identityBook = TogetherIdentityBook()
     var privateNameDraft: String?
     var serverDraft = ""
+    /// Advanced → Custom Relinker Options and Launch Options as typed while the text does not
+    /// pass its check (so it is not saved), by "<row id> <game id>".
+    @Published var optionDrafts: [String: String] = [:]
     @Published var togetherUser: TogetherUser?
     @Published var togetherStep = TogetherStep.idle
     @Published var togetherConnected = false
@@ -1095,6 +1383,10 @@ final class AppModel: ObservableObject {
     @Published var messageFocus = 0
     @Published var composing = false
     @Published var messageDraft = ""
+    /// Messages that did not get there, in the order they failed (UnsentMessages.swift).
+    @Published var unsentMessages: [UnsentMessage] = []
+    /// A plain message's send; replaced in tests.
+    var sendText: ((UnsentMessage) async throws -> TogetherMessage)?
     /// Each phone's pad as the launcher's screens last read it, by device ID.
     var phonePads: [String: PadState] = [:]
     /// The conversation a notification opened Messages on, entered once the list has it.
@@ -1157,6 +1449,13 @@ final class AppModel: ObservableObject {
     @Published var playTogetherOffers: [PlayTogetherOffer] = []
     @Published var peerLinks: [String: OnlinePeerLinkInfo] = [:]
     var togetherAfterUnlock: (String, PlayTogetherOffer)?
+    /// What goes on once a copy made by another engine is rebuilt (rebuildFirst): the game's
+    /// start, hosting Play Together, a friend's game joined.
+    var afterRebuild: (id: String, go: () -> Void)?
+    /// What holds a join back, for the panel that says it whole (JoinChoice.swift).
+    @Published var joinBlock: JoinBlock?
+    /// The game being started while someone the user knows plays it, and whose game that is.
+    @Published var joinChoice: JoinChoice?
     /// Play Together games the user chose to join with a game version that does not fit (Try
     /// anyway), and games the server refused for the version though the check here let them by.
     @Published var togetherTryAnyway: Set<String> = []
@@ -1254,16 +1553,18 @@ final class AppModel: ObservableObject {
             return
         }
         scanning = true
-        if installer == nil && preparer == nil {
+        // A paused unlock keeps its work folder: nothing is cleared while one waits.
+        if installer == nil && parked.isEmpty && preparer == nil {
             for root in roots where FileManager.default.fileExists(atPath: root.path) { Installer.removeLeftovers(root: root) }
         }
-        if let monitor = libraryMonitor, monitor.roots == roots {
+        // Emulator games turned on or off: a new watch, whose first scan announces no game.
+        if let monitor = libraryMonitor, monitor.roots == roots, monitor.includeRetro == listsRetroGames, monitor.hostPs2 == retroHostListsPs2 {
             monitor.rescan()
             return
         }
         libraryMonitor?.stop()
         let stamp = recordsStamp
-        let monitor = LibraryMonitor(roots: roots) { [weak self] update in
+        let monitor = LibraryMonitor(roots: roots, includeRetro: listsRetroGames, hostPs2: retroHostListsPs2) { [weak self] update in
             // The records are read off the main thread too; each game's is one small file.
             let generation = stamp.withLock { $0 }
             let records = AppModel.records(of: update.games, roots: update.roots)
@@ -1274,7 +1575,7 @@ final class AppModel: ObservableObject {
     }
 
     nonisolated private static func records(of games: [Game], roots: [String: URL]) -> [String: InstallRecord] {
-        Dictionary(games.compactMap { game in roots[game.id].flatMap { Installer.record(of: Installer.bundle(for: game, root: $0)) }.map { (game.id, $0) } },
+        Dictionary(games.filter { $0.retro == nil }.compactMap { game in roots[game.id].flatMap { Installer.record(of: Installer.bundle(for: game, root: $0)) }.map { (game.id, $0) } },
                    uniquingKeysWith: { first, _ in first })
     }
 
@@ -1285,15 +1586,18 @@ final class AppModel: ObservableObject {
         scanning = false
         gameRoots = update.roots
         if libraryFolders != update.folders { libraryFolders = update.folders }
-        let records = generation == recordsGeneration ? scanned : AppModel.records(of: update.games, roots: update.roots)
-        let listingChanged = !GameLibrary.sameListing(games, update.games)
+        // A game being uninstalled is not installed, whatever is left of it on the disk.
+        let records = (generation == recordsGeneration ? scanned : AppModel.records(of: update.games, roots: update.roots)).filter { removals[$0.key] == nil }
+        // A game being deleted stays out of the library until its files are gone or came back.
+        let found = deletions.isEmpty ? update.games : update.games.filter { deletions[$0.id] == nil }
+        let listingChanged = !GameLibrary.sameListing(games, found)
         if records.mapValues(\.toolkit) != installedRecords.mapValues(\.toolkit) || records.mapValues(\.date) != installedRecords.mapValues(\.date) {
             installedRecords = records
         }
         if listingChanged {
             let current = selectedGame?.id
             let focusedInLibrary = games.indices.contains(libraryIndex) ? games[libraryIndex].id : nil
-            games = update.games
+            games = found
             if let current, let index = games.firstIndex(where: { $0.id == current }) { selected = index } else { selected = min(selected, max(0, games.count - 1)) }
             if let focusedInLibrary, let index = games.firstIndex(where: { $0.id == focusedInLibrary }) { libraryIndex = index } else { libraryIndex = min(libraryIndex, max(0, games.count - 1)) }
         }
@@ -1310,7 +1614,7 @@ final class AppModel: ObservableObject {
         let prepared = prepareNewGames(added)
         let text = AppModel.newGameText(added.map(\.name), preparing: prepared.preparing, waiting: prepared.waiting, skipped: prepared.skipped)
         let icon = added.count == 1 ? added[0].icon : nil
-        if overlay == nil, running == nil, starting == nil, let index = games.firstIndex(of: added[0]) {
+        if overlay == nil, !playing, let index = games.firstIndex(of: added[0]) {
             withAnimation(Motion.focus) {
                 selected = index
                 focus = .tiles
@@ -1369,7 +1673,8 @@ final class AppModel: ObservableObject {
         sizes[game.id] = -1
         let measure = folderSize
         Task.detached(priority: .utility) {
-            let size = measure(game.folder)
+            // A disc beside others counts only its own files.
+            let size = game.files.map { files in files.reduce(Int64(0)) { $0 + measure($1) } } ?? measure(game.folder)
             await MainActor.run {
                 self.sizes[game.id] = size
                 self.sizeWalk = nil
@@ -1379,7 +1684,7 @@ final class AppModel: ObservableObject {
     }
 
     private func readSelectedTrophies() {
-        guard let game = selectedGame, root(of: game) != nil, !trophiesRead.contains(game.id), trophyRead == nil else { return }
+        guard let game = selectedGame, game.retro == nil, root(of: game) != nil, !trophiesRead.contains(game.id), trophyRead == nil else { return }
         trophyRead = game.id
         loadTrophies(game) { [weak self] in
             self?.trophyRead = nil
@@ -1397,7 +1702,7 @@ final class AppModel: ObservableObject {
     /// passes a game every 60 to 80 ms; a 0.55 s fade and a 4K decode for each would pile up.
     var backdropGame: Game? {
         if let id = backdropID, let game = games.first(where: { $0.id == id }) { return game }
-        return selectedGame
+        return homePreviewGame
     }
 
     static let selectionSettle: Duration = .milliseconds(180)
@@ -1416,7 +1721,9 @@ final class AppModel: ObservableObject {
 
     func state(of game: Game) -> GameState {
         if starting?.id == game.id { return .starting }
-        if running?.game.id == game.id { return .running }
+        if running?.game.id == game.id || emulator?.game.id == game.id { return stopping ? .stopping : .running }
+        // A disc is ready once its console's emulator is chosen: nothing of it is unlocked.
+        if let disc = game.retro { return retroPlayable(disc.platform) ? .installed(outdated: false) : .needsEmulator }
         if let (step, fraction) = progress[game.id] { return .installing(step: step, fraction: fraction) }
         if queue.contains(game.id) { return .queued }
         if let failure = failures[game.id] { return .failed(failure) }
@@ -1436,7 +1743,7 @@ final class AppModel: ObservableObject {
     }
 
     func loadTrophies(_ game: Game, again: Bool = false, then done: (@MainActor () -> Void)? = nil) {
-        guard let root = root(of: game), again || !trophiesRead.contains(game.id) else { return }
+        guard game.retro == nil, let root = root(of: game), again || !trophiesRead.contains(game.id) else { return }
         trophiesRead.insert(game.id)
         let bundle = Installer.bundle(for: game, root: root)
         let languages = trophyLanguages(game)
@@ -1539,7 +1846,7 @@ final class AppModel: ObservableObject {
     // MARK: Unlocking
 
     func unlock(_ game: Game) {
-        guard let root = root(of: game) else { return }
+        guard game.retro == nil, let root = root(of: game) else { return }
         guard let toolkit = toolkit(for: game) else { show(T.text(.noToolkit), symbol: "exclamationmark.triangle"); return }
         // Asked for while it is being prepared: it becomes the user's own and goes on at full speed.
         if prepare.active == game.id { return promotePreparation(game) }
@@ -1547,7 +1854,7 @@ final class AppModel: ObservableObject {
         failures[game.id] = nil
         guard !queue.contains(game.id), progress[game.id] == nil else { return }
         // The room first: a drive that is short says so before anything is written.
-        if let shortage = Installer.plan(game: game, toolkit: toolkit, root: root).shortage(free: FreeSpace.available(at: root), volume: FreeSpace.volumeName(at: root)) {
+        if let shortage = Installer.plan(game: game, toolkit: toolkit, root: root, relinkerFlags: settings(for: game).chosenRelinkerFlags, customRelinkerOptions: settings(for: game).chosenRelinkerOptions).shortage(free: FreeSpace.available(at: root), volume: FreeSpace.volumeName(at: root)) {
             return tellShortage(shortage, for: game)
         }
         queue.append(game.id)
@@ -1560,6 +1867,7 @@ final class AppModel: ObservableObject {
     /// free, and what to do.
     private func tellShortage(_ shortage: SpaceShortage, for game: Game) {
         if playAfterUnlock == game.id { playAfterUnlock = nil }
+        if afterRebuild?.id == game.id { afterRebuild = nil }
         spaceShortage = (game, shortage)
         Sounds.shared.play(.back)
         Feel.shared.vibrate(.error)
@@ -1569,33 +1877,67 @@ final class AppModel: ObservableObject {
 
     /// The next game in the queue, into the store of the games folder it is in.
     private func startNext() {
-        guard installer == nil, !queue.isEmpty else { return }
-        let id = queue.removeFirst()
-        guard let game = games.first(where: { $0.id == id }), let toolkit = toolkit(for: game), let root = root(of: game) else { startNext(); return }
-        installer = runUnlock(game, toolkit: toolkit, root: root, background: false) { [weak self] result in
-            guard let self else { return }
-            self.installer = nil
-            switch result {
-            case .success:
-                Sounds.shared.play(.unlocked)
-                self.show(game.name + " · " + T.text(.ready), symbol: "lock.open.fill")
-                if self.playAfterUnlock == id {
-                    self.playAfterUnlock = nil
-                    self.play(game)
-                }
-                self.togetherUnlockDone(id, succeeded: true)
-            case .failure(let error) where error is CancellationError:
-                self.togetherUnlockDone(id, succeeded: false)
-            case .failure(let shortage as SpaceShortage):
-                self.tellShortage(shortage, for: game)
-            case .failure(let error):
-                self.failures[id] = error.localizedDescription
-                self.togetherUnlockDone(id, succeeded: false)
-                self.show(T.text(.unlockFailed) + ": " + game.name, symbol: "exclamationmark.triangle.fill")
-            }
-            self.startNext()
-            self.stepPrepare()
+        guard !queue.isEmpty, !quitConfirmed else { return }
+        if let current = installer {
+            // The one under way was paused by hand: it steps aside, frozen, and the next one starts.
+            guard let id = installerID, handPaused.contains(id) else { return }
+            parked[id] = current
+            installer = nil
+            installerID = nil
         }
+        let id = queue.removeFirst()
+        guard let game = games.first(where: { $0.id == id }) else { startNext(); return }
+        let done: (Result<URL, Error>) -> Void = { [weak self] result in self?.unlockEnded(game, result) }
+        if let unlockStarter {
+            progress[id] = (.unwrap, 0)
+            installerID = id
+            installer = unlockStarter(game, done)
+            return
+        }
+        guard let toolkit = toolkit(for: game), let root = root(of: game) else { startNext(); return }
+        installerID = id
+        installer = runUnlock(game, toolkit: toolkit, root: root, background: false, done: done)
+    }
+
+    /// An unlock asked for ended (done, failed or cancelled): a parked one ends without touching
+    /// the one that runs now; then the next one goes on.
+    private func unlockEnded(_ game: Game, _ result: Result<URL, Error>) {
+        let id = game.id
+        let hadCancel = showsCancelUnlock(game)
+        if parked.removeValue(forKey: id) == nil, installerID == id || installerID == nil {
+            installer = nil
+            installerID = nil
+        }
+        progress[id] = nil
+        handPaused.remove(id)
+        cancelling.remove(id)
+        resumeWaiting.removeAll { $0 == id }
+        focusAfterCancelWent(id, hadCancel: hadCancel)
+        switch result {
+        case .success:
+            Sounds.shared.play(.unlocked)
+            show(game.name + " · " + T.text(.ready), symbol: "lock.open.fill")
+            if playAfterUnlock == id {
+                playAfterUnlock = nil
+                play(game)
+            }
+            togetherUnlockDone(id, succeeded: true)
+            rebuildDone(id, succeeded: true)
+        case .failure(let error) where error is CancellationError:
+            togetherUnlockDone(id, succeeded: false)
+            rebuildDone(id, succeeded: false)
+        case .failure(let shortage as SpaceShortage):
+            tellShortage(shortage, for: game)
+        case .failure(let error):
+            failures[id] = error.localizedDescription
+            togetherUnlockDone(id, succeeded: false)
+            rebuildDone(id, succeeded: false)
+            show(T.text(.unlockFailed) + ": " + game.name, symbol: "exclamationmark.triangle.fill")
+        }
+        // A resumed unlock waiting its turn goes on before the queue's next one starts.
+        startResumed()
+        startNext()
+        stepPrepare()
     }
 
     /// Starts unlocking `game`: its progress, its log, the toolkit checked again where it was
@@ -1623,10 +1965,18 @@ final class AppModel: ObservableObject {
             }
         })
         installer.background = background
+        installer.relinkerFlags = settings(for: game).chosenRelinkerFlags
+        installer.customRelinkerOptions = settings(for: game).chosenRelinkerOptions
+        // Uninstalled a moment ago: its old files go first (what could not be set aside is still
+        // being removed where the new bundle goes).
+        let removal = removals[id]
         Task.detached(priority: background ? .utility : .userInitiated) {
+            await removal?.value
             let result: Result<URL, Error> = Result {
                 if let downloaded { _ = try store.verifiedToolkit(version: downloaded) }
                 if custom, let problem = Toolkit.layoutProblem(at: toolkit.root) { throw InstallError("the engine folder is incomplete: \(problem)") }
+                // An engine built for a newer macOS than this Mac's: said now, not by a game that stops while it loads.
+                if let needed = SystemMinimum.unmet(SystemMinimum.required(by: toolkit)) { throw InstallError(AppModel.newerMacText(needed)) }
                 return try installer.run(root: root)
             }
             await MainActor.run {
@@ -1651,6 +2001,25 @@ final class AppModel: ObservableObject {
         return installer
     }
 
+    /// What unlocking with an engine built for a newer macOS than this Mac's says.
+    nonisolated static func newerMacText(_ needed: SystemMinimum.Version, running: SystemMinimum.Version = SystemMinimum.running) -> String {
+        TE.format(.engineNeedsNewerMac, needed.description, running.description)
+    }
+
+    /// What starting a game unlocked with such an engine says instead.
+    nonisolated static func gameNewerMacText(_ name: String, _ needed: SystemMinimum.Version, running: SystemMinimum.Version = SystemMinimum.running) -> String {
+        TE.format(.engineGameNeedsNewerMac, name, needed.description, running.description)
+    }
+
+    /// The oldest macOS an unlocked game's libraries need, read once per bundle and engine.
+    private func requiredSystem(of game: Game, bundle: URL) -> SystemMinimum.Version? {
+        let key = bundle.path + "|" + (installedRecords[game.id]?.toolkit ?? "")
+        if let known = bundleSystems[key] { return known }
+        let found = SystemMinimum.required(byBundle: bundle)
+        bundleSystems[key] = found
+        return found
+    }
+
     /// What an unlock that left modules of the dump out says once the game is ready: one short
     /// sentence, encrypted files first since dumping again fixes those. The files themselves are in
     /// the unlock's log; a list of them here was too long to read before the notice went.
@@ -1666,16 +2035,240 @@ final class AppModel: ObservableObject {
         unlock(game)
     }
 
+    /// A copy made by another engine than the one it starts with now (the launcher was updated,
+    /// another engine was chosen) is rebuilt first, with the unlock's usual progress, and `go`
+    /// runs once it is ready; a copy that is current goes on at once. Nothing goes on after a
+    /// rebuild that failed or was cancelled.
+    func rebuildFirst(_ game: Game, then go: @escaping () -> Void) {
+        guard needsRebuild(game) else { return go() }
+        afterRebuild = (game.id, go)
+        show(PT.format(.rebuildingFirst, game.name), symbol: "arrow.triangle.2.circlepath", icon: game.icon)
+        unlock(game)
+        // The unlock did not begin (no engine at hand): nothing waits on it.
+        if afterRebuild?.id == game.id, !queue.contains(game.id), progress[game.id] == nil { afterRebuild = nil }
+    }
+
+    /// Whether the game's copy was made by another engine than the one it would be unlocked with now.
+    func needsRebuild(_ game: Game) -> Bool {
+        guard case .installed(outdated: true) = state(of: game) else { return false }
+        return true
+    }
+
+    /// Play Now on the update prompt: the copy as it is, whatever engine made it (also after a
+    /// rebuild that failed and left the copy in place).
+    func playAsItIs(_ game: Game) {
+        failures[game.id] = nil
+        play(game, asItIs: true)
+    }
+
+    /// An unlock ended: what waited on the copy's rebuild goes on, or is dropped when it failed.
+    func rebuildDone(_ id: String, succeeded: Bool) {
+        guard let waiting = afterRebuild, waiting.id == id else { return }
+        afterRebuild = nil
+        if succeeded { waiting.go() }
+    }
+
     func cancelUnlock(_ game: Game) {
         if playAfterUnlock == game.id { playAfterUnlock = nil }
+        if afterRebuild?.id == game.id { afterRebuild = nil }
         if prepare.contains(game.id) {
             if prepare.cancel(game.id) { preparer?.cancel() }
             Sounds.shared.play(.back)
             return
         }
         if let index = queue.firstIndex(of: game.id) { queue.remove(at: index); stepPrepare(); return }
-        if progress[game.id] != nil { installer?.cancel() }
+        if progress[game.id] != nil {
+            if let work = work(of: game.id) {
+                let hadCancel = showsCancelUnlock(game)
+                // The button waits until the work has ended (unlockEnded).
+                if unlockControl(game) != nil { cancelling.insert(game.id) }
+                handPaused.remove(game.id)
+                resumeWaiting.removeAll { $0 == game.id }
+                focusAfterCancelWent(game.id, hadCancel: hadCancel)
+                work.cancel()
+            } else {
+                installer?.cancel()
+            }
+        }
         Sounds.shared.play(.back)
+    }
+
+    // MARK: Pause, Resume and Cancel (as on Windows and Linux)
+
+    /// Where a plain unlock the user asked for stands: what its main button and its small Cancel
+    /// button do. A background preparation, an update and an unlock that plays after have none.
+    enum UnlockControl: Equatable {
+        case running, paused, waiting, cancelling
+    }
+
+    func unlockControl(_ game: Game) -> UnlockControl? {
+        let id = game.id
+        guard progress[id] != nil, prepare.active != id, installedRecords[id] == nil, playAfterUnlock != id, afterRebuild?.id != id,
+              installerID == id || parked[id] != nil else { return nil }
+        if cancelling.contains(id) { return .cancelling }
+        if resumeWaiting.contains(id) { return .waiting }
+        return handPaused.contains(id) ? .paused : .running
+    }
+
+    /// Whether the small Cancel button follows the main button: an unlock under way, paused or
+    /// waiting to go on.
+    func showsCancelUnlock(_ game: Game) -> Bool {
+        guard let control = unlockControl(game) else { return false }
+        return control != .cancelling
+    }
+
+    private func work(of id: String) -> UnlockWork? {
+        installerID == id ? installer : parked[id]
+    }
+
+    /// Stops the unlock where it is: the relinker is frozen (SIGSTOP) and the launcher's own steps
+    /// wait at their next file. Nothing is lost, Resume goes on. A paused unlock does not hold
+    /// the others back: the next one waiting starts now.
+    func pauseUnlock(_ game: Game) {
+        let id = game.id
+        switch unlockControl(game) {
+        case .waiting:
+            // Resumed but not yet on its way: it is paused again and stays aside.
+            resumeWaiting.removeAll { $0 == id }
+            handPaused.insert(id)
+            Sounds.shared.play(.select)
+        case .running:
+            guard let work = work(of: id) else { return }
+            work.pause()
+            handPaused.insert(id)
+            Sounds.shared.play(.select)
+            startResumed()
+            startNext()
+        default:
+            return
+        }
+    }
+
+    /// Goes on from where it stood; while another unlock runs, it waits its turn instead of working
+    /// alongside it.
+    func resumeUnlock(_ game: Game) {
+        let id = game.id
+        guard unlockControl(game) == .paused else { return }
+        handPaused.remove(id)
+        Sounds.shared.play(.select)
+        if installerID == id {
+            installer?.resume()
+            return
+        }
+        if let current = installerID, !handPaused.contains(current) {
+            resumeWaiting.append(id)
+            return
+        }
+        promote(id)
+        installer?.resume()
+    }
+
+    /// Puts the parked unlock `id` in the running place; the one there (paused) steps aside.
+    private func promote(_ id: String) {
+        guard let target = parked.removeValue(forKey: id) else { return }
+        if let current = installer, let currentID = installerID { parked[currentID] = current }
+        installer = target
+        installerID = id
+    }
+
+    /// Starts the first resumed unlock waiting its turn, when nothing else runs.
+    private func startResumed() {
+        if let current = installerID, !handPaused.contains(current) { return }
+        while let id = resumeWaiting.first {
+            resumeWaiting.removeFirst()
+            guard parked[id] != nil else { continue }
+            promote(id)
+            installer?.resume()
+            return
+        }
+    }
+
+    /// The small Cancel button: the question first (Keep going is where the focus starts).
+    func askCancelUnlock(_ game: Game) {
+        guard showsCancelUnlock(game) else { return }
+        cancelAsking = game
+        menuIndex = 0
+        open(.confirmCancelUnlock)
+    }
+
+    /// Cancel unlock on the question.
+    func cancelUnlockAnswered() {
+        let game = cancelAsking
+        cancelAsking = nil
+        closeOverlay()
+        if let game { cancelUnlock(game) }
+    }
+
+    /// Keep going on the question.
+    func keepUnlocking() {
+        cancelAsking = nil
+        closeOverlay()
+    }
+
+    /// The small Cancel button went (the unlock ended or is being cancelled): a focus on it goes
+    /// back to the main button, and one on a button after it stays on that button, which is
+    /// one place further left now. Nothing lands on another button or on none.
+    private func focusAfterCancelWent(_ id: String, hadCancel: Bool) {
+        guard hadCancel, selectedGame?.id == id, case .actions(let index) = focus, index >= cancelAction else { return }
+        focus = .actions(index == cancelAction ? 0 : index - 1)
+    }
+
+    // MARK: Quitting while games are unlocked or removed
+
+    /// Unlocks the user asked for are under way, paused or waiting (the games prepared on their
+    /// own while the Mac idles do not count: quitting with only those asks nothing).
+    var hasUserUnlock: Bool {
+        installer != nil || !parked.isEmpty || !queue.isEmpty || (preparer != nil && prepare.promoted)
+    }
+
+    /// Whether quitting asks first: an unlock asked for, or a game being removed.
+    var quitAsks: Bool { !quitConfirmed && (hasUserUnlock || !removals.isEmpty) }
+
+    /// What the app delegate asks before it terminates: true opens the question and stops the
+    /// quit; otherwise the paused relinkers are cancelled, so none is left stopped behind.
+    func terminateAsks() -> Bool {
+        if quitAsks {
+            menuIndex = 0
+            open(.confirmQuitUnlocks)
+            return true
+        }
+        cancelAllUnlocks()
+        return false
+    }
+
+    /// Cancel and quit (or Quit anyway, with only a removal): the work is stopped, then the app
+    /// terminates once it has ended, ten seconds at most.
+    func quitWithUnlocks() {
+        guard !quitConfirmed else { return }
+        quitConfirmed = true
+        closeOverlay()
+        cancelAllUnlocks()
+        Task { @MainActor [weak self] in
+            for _ in 0..<100 {
+                guard let self, self.installer != nil || !self.parked.isEmpty || self.preparer != nil else { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            self?.quitApp()
+        }
+    }
+
+    /// A quit the launcher decides on its own, with nobody to ask (the Steam shortcut's game ended,
+    /// the update's Restart Now): the unlocks are cancelled as Cancel and quit does, and the app
+    /// delegate lets the terminate through instead of opening the question, as on Windows and Linux.
+    func terminateWithoutAsking() {
+        quitConfirmed = true
+        cancelAllUnlocks()
+        terminateApp()
+    }
+
+    /// Every unlock stops: the queue is emptied, and each installer (a paused one is let go on so
+    /// it gets the termination) is cancelled.
+    private func cancelAllUnlocks() {
+        queue.removeAll()
+        resumeWaiting.removeAll()
+        installer?.cancel()
+        for work in parked.values { work.cancel() }
+        preparer?.cancel()
     }
 
     // MARK: Preparing new games
@@ -1688,7 +2281,7 @@ final class AppModel: ObservableObject {
 
     /// What the background preparation looks at now.
     private var prepareConditions: PrepareConditions {
-        PrepareConditions(enabled: preparesNewGames && preferences.onboarded && persists, playing: running != nil || starting != nil,
+        PrepareConditions(enabled: preparesNewGames && preferences.onboarded && persists, playing: playing,
                           unlocking: installer != nil || !queue.isEmpty, power: PowerState.current())
     }
 
@@ -1696,13 +2289,14 @@ final class AppModel: ObservableObject {
     /// (unless `quiet`, when the caller tells them) and returned.
     @discardableResult
     func stepPrepare(quiet: Bool = false) -> [(String, PrepareSkip)] {
-        guard !libraryRoots.isEmpty else { return [] }
+        // Cancel and quit: nothing new starts while the work ends.
+        guard !libraryRoots.isEmpty, !quitConfirmed else { return [] }
         let conditions = prepareConditions
         var skipped: [(String, PrepareSkip)] = []
         while true {
             let action = prepare.step(conditions) { [weak self] id in
                 guard let self, let game = self.games.first(where: { $0.id == id }), let toolkit = self.toolkit(for: game), let root = self.root(of: game) else { return nil }
-                return Installer.plan(game: game, toolkit: toolkit, root: root).shortage(free: FreeSpace.available(at: root), volume: FreeSpace.volumeName(at: root))
+                return Installer.plan(game: game, toolkit: toolkit, root: root, relinkerFlags: self.settings(for: game).chosenRelinkerFlags, customRelinkerOptions: self.settings(for: game).chosenRelinkerOptions).shortage(free: FreeSpace.available(at: root), volume: FreeSpace.volumeName(at: root))
             }
             switch action {
             case .none:
@@ -1744,7 +2338,7 @@ final class AppModel: ObservableObject {
                 let text = TPrep.format(.readyToPlay, game.name)
                 if NSApp.isActive || !self.persists {
                     self.show(text, symbol: "checkmark.circle.fill", icon: game.icon)
-                } else if self.running == nil && self.starting == nil {
+                } else if !self.playing {
                     TrophyBanner.shared.notice(text, detail: TPrep.text(.readyToPlayDetail), symbol: "checkmark.circle.fill", icon: game.icon, cue: .unlocked, sounds: self.preferences.sounds)
                 }
                 if promoted, self.playAfterUnlock == id {
@@ -1800,14 +2394,193 @@ final class AppModel: ObservableObject {
         return (prepare.active == first, prepare.pending.contains(first), nil)
     }
 
-    func uninstall(_ game: Game) {
-        guard let root = root(of: game) else { return }
-        try? FileManager.default.removeItem(at: Installer.bundle(for: game, root: root))
-        try? FileManager.default.removeItem(at: Installer.dataFolder(for: game, root: root))
-        try? FileManager.default.removeItem(at: Installer.keptRelink(for: game, root: root))
+    /// The games whose files are being removed (Uninstall), by id, until they are gone.
+    private(set) var removals: [String: Task<Void, Never>] = [:]
+
+    /// Uninstalls `game` at once: its bundle and files are set aside in the store and removed
+    /// after, off the main thread, so the launcher keeps answering while a big game goes. A second
+    /// Uninstall meanwhile does nothing, and an unlock of the game waits until its old files are
+    /// gone.
+    /// The saves and trophies in it are kept in the store first and come back with the next unlock
+    /// (`Installer.keepSaves`); when they cannot be moved the installation stays as it is and the
+    /// notice says so.
+    /// Delete game uninstalls too, from the games folder it knew (`given`), the places it read
+    /// while the dump was still there (`places`) and without the notices (`quiet`): it has its own.
+    func uninstall(_ game: Game, root given: URL? = nil, places: Installer.Places? = nil, quiet: Bool = false) {
+        guard let root = given ?? root(of: game), removals[game.id] == nil else { return }
+        let going: [URL]
+        do {
+            going = try Installer.uninstall(places ?? Installer.places(for: game, root: root), root: root)
+        } catch {
+            // Nothing of the player's is lost: the installation stays where it is.
+            if !quiet { show(T.format(.uninstallFailed, error.localizedDescription), symbol: "exclamationmark.triangle.fill") }
+            return
+        }
         installedRecords[game.id] = nil
         recordsGeneration += 1
-        show(T.text(.uninstallDone), symbol: "trash")
+        if !quiet { show(T.text(.uninstallDone), symbol: "trash") }
+        let id = game.id
+        removals[id] = Task.detached(priority: .utility) {
+            Installer.remove(going)
+            await MainActor.run { self.removals[id] = nil }
+        }
+    }
+
+    /// What Remove installation asks: what goes, then that the saves and trophies are kept.
+    static var uninstallAsks: String { T.text(.uninstallConfirm) + " " + T.text(.uninstallKeeps) }
+
+    // MARK: Delete game
+
+    /// What the Delete game card asks, nil while it is closed.
+    @Published var deleteAsk: DeleteAsk?
+    /// The games being deleted, by id, until their files are gone or came back: out of the
+    /// library whatever a scan finds meanwhile.
+    private(set) var deletions: [String: Task<Void, Never>] = [:]
+    /// The Mac's Trash; the tests give one of their own, in a temporary folder.
+    var trashItem: @Sendable (URL) -> TrashResult = { GameDeletion.systemTrash($0) }
+    /// How what goes is measured for the card (off the main thread).
+    var deletionSize: @Sendable ([URL]) -> Int64 = { GameDeletion.size(of: $0) }
+
+    /// Why `game` cannot be deleted now, nil when it can: playing, being unlocked, or a file job
+    /// (an unpack, an update being copied in) at work.
+    func deleteBlock(_ game: Game) -> String? {
+        switch state(of: game) {
+        case .starting, .running, .stopping: return T.text(.closeGameFirst)
+        case .installing, .queued: return T.text(.gameBusyUpdating)
+        default: return gameFiles.working != nil ? TFiles.text(.filesBusy) : nil
+        }
+    }
+
+    /// What deleting `game` would take, or the refusal (GameDeletion.plan).
+    func deletionPlan(_ game: Game) throws -> DeletionPlan {
+        let folder = game.folder.standardizedFileURL.path
+        // A dump kept loose in a games folder is found in that folder itself.
+        guard let root = root(of: game) ?? libraryRoots.first(where: { $0.standardizedFileURL.path == folder }) else { throw DeletionRefusal.linkedElsewhere }
+        return try GameDeletion.plan(game, root: root, roots: libraryRoots, games: games)
+    }
+
+    static func refusalText(_ error: Error) -> String {
+        switch error as? DeletionRefusal {
+        case .libraryFolder: return T.text(.deleteGameRefusedFolder)
+        case .sharedFolder: return T.text(.deleteGameRefusedShared)
+        default: return T.text(.deleteGameRefusedLink)
+        }
+    }
+
+    /// Game Settings › Delete game: the card, or why not.
+    func askDeleteGame(_ game: Game) {
+        if let busy = deleteBlock(game) { return show(busy, symbol: "exclamationmark.triangle.fill") }
+        do {
+            askDelete(DeleteAsk(plan: try deletionPlan(game)))
+        } catch {
+            show(AppModel.refusalText(error), symbol: "exclamationmark.triangle.fill")
+        }
+    }
+
+    private func askDelete(_ ask: DeleteAsk) {
+        deleteAsk = ask
+        let items = ask.plan.items, measure = deletionSize
+        Task.detached(priority: .utility) {
+            let size = measure(items)
+            await MainActor.run {
+                if self.deleteAsk?.plan == ask.plan, self.deleteAsk?.permanent == ask.permanent { self.deleteAsk?.size = size }
+            }
+        }
+        // Cancel is where the focus starts.
+        menuIndex = 0
+        open(.confirmDeleteGame)
+    }
+
+    /// Cancel, Back, or esc on the card.
+    func cancelDeleteGame() {
+        deleteAsk = nil
+        closeOverlay()
+    }
+
+    /// The card's destructive answer. The game leaves the library at once; its files go after,
+    /// off the main thread, so the launcher keeps answering.
+    func confirmDeleteGame() {
+        guard let ask = deleteAsk else { return }
+        deleteAsk = nil
+        closeOverlay()
+        let game = ask.plan.game
+        // Started, or began unlocking, while the card was up.
+        if let busy = deleteBlock(game) { return show(busy, symbol: "exclamationmark.triangle.fill") }
+        guard deletions[game.id] == nil else { return }
+        // The library changed under the card (another games folder, a game copied into this
+        // one): what may go is decided again.
+        let plan: DeletionPlan
+        do {
+            plan = try deletionPlan(game)
+        } catch {
+            return show(AppModel.refusalText(error), symbol: "exclamationmark.triangle.fill")
+        }
+        // Where the installation is, read while the dump is there: its names hash the dump's path
+        // as it reads now.
+        let places = Installer.places(for: game, root: plan.root)
+        hide(game)
+        let trash = trashItem, permanent = ask.permanent
+        deletions[game.id] = Task.detached(priority: .userInitiated) {
+            let outcome = GameDeletion.run(plan, permanent: permanent, trash: trash)
+            await MainActor.run { self.deletionEnded(plan, places: places, permanent: permanent, outcome: outcome) }
+        }
+    }
+
+    private func deletionEnded(_ plan: DeletionPlan, places: Installer.Places, permanent: Bool, outcome: DeletionOutcome) {
+        let game = plan.game
+        deletions[game.id] = nil
+        switch outcome {
+        case .deleted(let left):
+            // The installation goes as Uninstall takes it: the saves and trophies stay in the
+            // store, and saves that cannot be moved keep the whole installation in place.
+            uninstall(game, root: plan.root, places: places, quiet: true)
+            sizes[game.id] = nil
+            failures[game.id] = nil
+            trophies[game.id] = nil
+            trophiesRead.remove(game.id)
+            if libraryMonitor != nil { rescan() }
+            if !left.isEmpty {
+                show(T.format(.deleteGamePartly, game.name, left.map(\.lastPathComponent).joined(separator: ", ")), symbol: "exclamationmark.triangle.fill")
+            } else if permanent {
+                show(T.format(.deleteGameDoneForever, game.name), symbol: "trash")
+            } else {
+                show(T.format(.deleteGameDone, game.name, T.text(.trashMac)), symbol: "trash")
+            }
+        case .needsPermanent:
+            comeBack(game)
+            // Asked again, Cancel first: this time nothing can be put back.
+            guard overlay == nil, let again = try? deletionPlan(game) else {
+                return show(T.format(.deleteGameFailed, game.name, T.format(.deleteGameNoTrash, T.text(.trashMac))), symbol: "exclamationmark.triangle.fill")
+            }
+            askDelete(DeleteAsk(plan: again, permanent: true))
+        case .failed(let message):
+            comeBack(game)
+            show(T.format(.deleteGameFailed, game.name, message), symbol: "exclamationmark.triangle.fill")
+        }
+    }
+
+    /// `game` out of the library at once, before its files are gone: the selection stays where
+    /// it is, on the game that takes its place.
+    private func hide(_ game: Game) {
+        guard let index = games.firstIndex(of: game) else { return }
+        games.remove(at: index)
+        if selected > index { selected -= 1 }
+        selected = min(selected, max(0, games.count - 1))
+        if libraryIndex > index { libraryIndex -= 1 }
+        libraryIndex = min(libraryIndex, max(0, games.count - 1))
+    }
+
+    /// The files are still there: the tile comes back where the library's order has it,
+    /// selected when nothing is over the home screen.
+    private func comeBack(_ game: Game) {
+        if !games.contains(game) {
+            let index = games.firstIndex { $0.name.localizedCaseInsensitiveCompare(game.name) == .orderedDescending } ?? games.count
+            games.insert(game, at: index)
+            if selected >= index, games.count > 1 { selected += 1 }
+            if libraryIndex >= index, games.count > 1 { libraryIndex += 1 }
+        }
+        if overlay == nil, let index = games.firstIndex(of: game) { selected = index }
+        if libraryMonitor != nil { rescan() }
     }
 
     func clearShaderCache(_ game: Game) {
@@ -1821,17 +2594,31 @@ final class AppModel: ObservableObject {
     func primaryAction(_ game: Game) {
         if familyPrimaryAction(game) { return }
         switch state(of: game) {
-        case .installed(let outdated):
-            let go: () -> Void = { [weak self] in
-                if outdated { self?.open(.updateChoice) } else { self?.play(game) }
-            }
+        case .needsEmulator:
+            if let platform = game.retro?.platform { chooseStandaloneEmulator(platform) }
+        case .installed where game.retro != nil:
+            play(game)
+        case .installed:
+            // A copy made by another engine is rebuilt on the way (play); a game someone the
+            // user knows already plays asks first whether to join theirs.
+            let go: () -> Void = { [weak self] in self?.playOrJoin(game) }
             // Settings › Engine › Update from Git Before Playing: the checkout's remote first.
             updatesBeforePlay ? playAfterGitCheck(game, play: go) : go()
+        // The rebuild of a copy that is still there failed: try again, or play it as it is.
+        case .failed where installedRecords[game.id] != nil: open(.updateChoice)
         case .locked, .failed: unlock(game)
         case .installing where isPreparing(game): promotePreparation(game)
+        // An unlock asked for stops without being lost: Pause, then Resume (the small Cancel
+        // button beside it drops it); while it is being cancelled, nothing to press.
+        case .installing where unlockControl(game) != nil:
+            switch unlockControl(game) {
+            case .running, .waiting: pauseUnlock(game)
+            case .paused: resumeUnlock(game)
+            default: break
+            }
         case .installing, .queued: cancelUnlock(game)
-        case .running: running?.app.activate()
-        case .starting: break
+        case .running: giveGameFront()
+        case .starting, .stopping: break
         case .unreadable: show(T.text(.unreadableDump), symbol: "xmark.octagon")
         }
     }
@@ -1839,16 +2626,29 @@ final class AppModel: ObservableObject {
     /// Plays the game, its saves brought in step first where save sync is on; `trace` turns
     /// detailed logging on for this start only, and `once` adds to the engine's environment for
     /// this start only (the crash report's PlayGo answer).
-    func play(_ game: Game, trace: Bool = false, once: [String: String] = [:]) {
-        guard root(of: game) != nil, starting == nil, running == nil, syncing == nil, fontWait == nil else { return }
+    ///
+    /// A copy made by another engine than the one it starts with now is rebuilt first, so two
+    /// launchers on the same release always play the same build; `asItIs` starts the copy as it
+    /// is (it was just rebuilt, it joins a host on that very engine, or the user chose to).
+    func play(_ game: Game, trace: Bool = false, once: [String: String] = [:], asItIs: Bool = false) {
+        // One game at a time: a PS1 game in the emulator host is one too.
+        guard retroPlay == nil else { return }
+        if let disc = game.retro { return playsInHost(disc.platform) ? playInHost(game, disc) : playStandalone(game, disc) }
+        guard root(of: game) != nil, starting == nil, running == nil, emulator == nil, syncing == nil, fontWait == nil else { return }
+        if !asItIs, needsRebuild(game) {
+            return rebuildFirst(game) { [weak self] in self?.play(game, trace: trace, once: once, asItIs: true) }
+        }
         // The profile's own saves and trophies in the game folder before anything reads them.
         activateProfileSaves(game)
         familyGate(game) { self.syncSaves(game) { self.ensureFonts(game) { self.start(game, trace: trace, once: once) } } }
     }
 
     private func start(_ game: Game, trace: Bool = false, once: [String: String] = [:]) {
-        guard let root = root(of: game), starting == nil, running == nil else { return }
+        guard let root = root(of: game), starting == nil, running == nil, emulator == nil else { return }
         let bundle = Installer.bundle(for: game, root: root)
+        if let needed = SystemMinimum.unmet(requiredSystem(of: game, bundle: bundle)) {
+            return show(AppModel.gameNewerMacText(game.name, needed), symbol: "exclamationmark.triangle.fill")
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.createsNewApplicationInstance = false
@@ -1862,7 +2662,7 @@ final class AppModel: ObservableObject {
         let written = (try? settings.writeInputFile(to: inputFile)) != nil
         let screenshots = screenshotsFolder
         try? FileManager.default.createDirectory(at: screenshots, withIntermediateDirectories: true)
-        configuration.environment = settings.environment(launcherLanguage: preferences.language.consoleLanguage, inputFile: written ? inputFile : nil, screenshots: screenshots, fonts: gameFontsFolder(), trace: trace, displayHeight: Self.mainDisplayPixelHeight)
+        let launcherEnvironment = settings.environment(launcherLanguage: preferences.language.consoleLanguage, inputFile: written ? inputFile : nil, screenshots: screenshots, fonts: gameFontsFolder(), trace: trace, displayHeight: Self.mainDisplayPixelHeight)
             .merging(remote?.bridgeEnvironment ?? [:]) { _, phone in phone }
             // The update and add-ons dumped beside the game.
             .merging(GameAddons.environment(for: game)) { own, _ in own }
@@ -1874,7 +2674,13 @@ final class AppModel: ObservableObject {
             // The battery and heat profiles' frame cap, and the file they change it through live.
             .merging(powerEnvironment()) { _, power in power }
             .merging(once) { _, once in once }
-        markStart(of: game, traced: trace || settings.trace == true, once: once)
+        // Advanced → Launch Options: the player's variables under the launcher's (its value wins),
+        // the arguments to the launch script, which hands them to the game.
+        let launch = settings.chosenLaunchOptions
+        configuration.environment = launch.environment(under: launcherEnvironment, reserved: Installer.launchScriptVariables)
+        configuration.arguments = launch.arguments
+        markStart(of: game, traced: trace || settings.trace == true, once: once, launch: AppModel.launchNotes(settings.launchOptions, launch, launcherEnvironment))
+        startCover = StartCoverChoice(animation: settings.startAnimation, overGame: settings.fadesCover)
         Sounds.shared.play(.select)
         preferences.lastPlayed[game.id] = Date()
         withAnimation(Motion.overlay) { starting = game }
@@ -1887,6 +2693,7 @@ final class AppModel: ObservableObject {
                     return
                 }
                 if let app {
+                    self.startCover?.began = Date()
                     self.running = (game, app)
                     self.lastSessions[game.id]?.pid = app.processIdentifier
                     self.sessionStart = Date()
@@ -1896,6 +2703,7 @@ final class AppModel: ObservableObject {
                     self.watchForExit(of: app.processIdentifier)
                     self.watchForWindow(of: app)
                 } else {
+                    self.startCover = nil
                     withAnimation(Motion.overlay) { self.starting = nil }
                     self.show(T.text(.startFailed) + (error.map { ": " + $0.localizedDescription } ?? ""), symbol: "exclamationmark.triangle.fill")
                 }
@@ -1908,8 +2716,10 @@ final class AppModel: ObservableObject {
     /// What macOS hands the app before the model is there, and where it goes once it is.
     private static var pending: [URL] = []
     private static var opener: (([URL]) -> Void)?
-    /// What has to reach a server before the app quits (leaving a call), when there is any.
-    static var beforeQuit: (() -> Task<Void, Never>?)?
+    /// What the app finishes before it quits (quitSteps): the game playing closing, a call left.
+    static var beforeQuit: (() -> [Task<Void, Never>])?
+    /// Whether quitting asks first (terminateAsks), from the app delegate.
+    static var terminateAsks: (() -> Bool)?
 
     static func received(_ urls: [URL]) {
         if let opener { opener(urls) } else { pending += urls }
@@ -2129,13 +2939,13 @@ final class AppModel: ObservableObject {
 
     /// Create, ⌥F12 or the phone: the last seconds of the game playing go to the gallery.
     func saveClip() {
+        if noRetroCapture() { return }
         guard let game = running?.game else { return }
         guard familyAllows(.mediaSharing) else { return TrophyBanner.shared.notice(FS.refusal(.mediaSharing), detail: "", symbol: "hand.raised.fill", sounds: preferences.sounds) }
         // With the replay buffer off there is nothing kept: Create takes a screenshot instead.
         guard preferences.clips == true else { return takeScreenshot() }
-        let folder = screenshotsFolder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("\(game.titleID)-\(Self.captureStamp()).mp4")
+        let file = Screenshots.clipFile(in: screenshotsFolder, gameName: game.name, titleID: game.titleID, stamp: Self.captureStamp())
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         Task { @MainActor in
             do {
                 try await self.clipRecorder.save(to: file)
@@ -2156,7 +2966,7 @@ final class AppModel: ObservableObject {
     }
 
     /// A card over the game that just started when Low Power Mode holds the display at 60 Hz.
-    private func tellLowPower(about game: Game) {
+    func tellLowPower(about game: Game) {
         guard let kind = PowerNotice.kind(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, displayMaximumFPS: NSScreen.main?.maximumFramesPerSecond ?? 60,
                                           frameGeneration: settings(for: game).frameGeneration == true),
               toldLowPower.insert(game.id).inserted else { return }
@@ -2180,18 +2990,36 @@ final class AppModel: ObservableObject {
                 applicationEnded(pid)
                 return
             }
-            NSApp.yieldActivation(to: app)
-            app.activate()
             discordSince = Date()
-            if let game = running?.game { tellLowPower(about: game) }
             startClips(for: app)
             gameWindowShown = true
             updateDiscord()
             updateRemotePlay()
             updateTogetherPresence()
+            windowShown(app)
+        }
+    }
+
+    /// The game's window is there. With Start animation on, the start screen's cover stays up and
+    /// the hand-off takes it from here (StartCover.swift); off, the game takes the front at once.
+    private func windowShown(_ app: NSRunningApplication) {
+        let choice = startCover
+        startCover = nil
+        guard let choice, choice.animation, let game = running?.game ?? starting else {
+            bringGameFront(app)
+            if let game = running?.game { tellLowPower(about: game) }
             withAnimation(Motion.overlay) { starting = nil }
             if preferences.hideWhilePlaying { hideWindows() }
+            return
         }
+        // The same cover goes on showing: nothing moves on screen.
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            coverGame = game
+            starting = nil
+        }
+        Task { await handOff(game, app: app, overGame: choice.overGame, began: choice.began ?? Date()) }
     }
 
     /// A game that dies before it opens a window never checks in with the window server, so
@@ -2207,7 +3035,7 @@ final class AppModel: ObservableObject {
         if !Self.isAlive(pid) { applicationEnded(pid) }
     }
 
-    nonisolated private static func isAlive(_ pid: pid_t) -> Bool {
+    nonisolated static func isAlive(_ pid: pid_t) -> Bool {
         kill(pid, 0) == 0 || errno != ESRCH
     }
 
@@ -2224,15 +3052,116 @@ final class AppModel: ObservableObject {
     func cancelStart() {
         guard starting != nil else { return }
         startWatch?.cancel()
+        startCover = nil
+        // An emulator still on its way is given up: it is ended when it comes up after all.
+        emulatorTurn += 1
         Sounds.shared.play(.back)
         withAnimation(Motion.overlay) { starting = nil }
         running?.app.forceTerminate()
+    }
+
+    // MARK: Emulator games
+
+    /// Starts `game`'s disc in its console's emulator, as on Windows and Linux: the emulator's
+    /// own program with the disc, in a window of its own. Given up while the emulator starts
+    /// (cancelStart), the start lets the slot go at once, and an emulator that starts after all
+    /// is stopped.
+    func playStandalone(_ game: Game, _ disc: RetroDisc) {
+        guard !playing else { return }
+        familyGate(game) { self.startStandalone(game, disc) }
+    }
+
+    private func startStandalone(_ game: Game, _ disc: RetroDisc) {
+        guard !playing else { return }
+        guard let program = standaloneEmulator(disc.platform) else { return chooseStandaloneEmulator(disc.platform) }
+        guard StandaloneEmulator.discThere(disc, folder: game.folder) else { return show(TRetro.text(.retroDiscMoved), symbol: "opticaldisc") }
+        Sounds.shared.play(.select)
+        emulatorTurn += 1
+        let turn = emulatorTurn
+        withAnimation(Motion.overlay) { starting = game }
+        let start = startEmulator
+        let arguments = StandaloneEmulator.arguments(disc.platform, boot: StandaloneEmulator.bootFile(disc, folder: game.folder))
+        let log = AppModel.logFile(for: game)
+        Task { @MainActor in
+            let run: EmulatorRun
+            do {
+                run = try await start(program, arguments, log)
+            } catch {
+                guard turn == self.emulatorTurn else { return }
+                withAnimation(Motion.overlay) { self.starting = nil }
+                NSLog("[anyps5-launcher] could not start %@: %@", disc.platform.emulator, String(describing: error))
+                self.show(TRetro.format(.retroEmulatorStartFailed, disc.platform.emulator), symbol: "exclamationmark.triangle.fill")
+                return
+            }
+            guard turn == self.emulatorTurn else {
+                // The emulator of a start given up: asked to end, then ended after the same grace
+                // as Stop. A start begun in the meantime is left alone.
+                let grace = self.gameStopGrace
+                let end = Task {
+                    try? await Task.sleep(for: grace)
+                    if !Task.isCancelled { run.kill() }
+                }
+                if !run.stop() { run.kill() }
+                _ = await run.exitCode()
+                end.cancel()
+                return
+            }
+            withAnimation(Motion.overlay) { self.starting = nil }
+            self.emulator = (game, run)
+            self.emulatorStopped = false
+            self.stopping = false
+            self.preferences.lastPlayed[game.id] = run.started
+            self.sessionStart = run.started
+            self.familyGameStarted()
+            self.bringEmulatorFront(run)
+            let code = await run.exitCode()
+            self.emulatorEnded(game, disc, run, code: code)
+        }
+    }
+
+    /// The emulator closed: the launcher comes back, and an exit code other than zero is told
+    /// unless Stop ended it. Its time counts for the family's play time on this Mac only.
+    private func emulatorEnded(_ game: Game, _ disc: RetroDisc, _ run: EmulatorRun, code: Int32) {
+        guard emulator?.run === run else { return }
+        emulator = nil
+        defer { restartIfWaiting() }
+        gameStopped()
+        if overlay == .quickMenu || overlay == .closeGame { overlay = nil }
+        if let start = sessionStart { familyPlayed(game, from: start, session: nil) }
+        sessionStart = nil
+        familyGameEnded()
+        showWindows()
+        NSApp.activate(ignoringOtherApps: true)
+        if !emulatorStopped, code != 0 { show(TRetro.format(.retroEmulatorExited, disc.platform.emulator, Int(code)), symbol: "exclamationmark.triangle.fill") }
+        if let next = launchAfterExit, let game = games.first(where: { $0.id == next }) {
+            launchAfterExit = nil
+            selected = games.firstIndex(of: game) ?? selected
+            primaryAction(game)
+        }
+    }
+
+    /// The game playing takes the front: the PS5 game's window, or the emulator's.
+    func giveGameFront() {
+        if let running {
+            NSApp.yieldActivation(to: running.app)
+            running.app.activate()
+        } else if let emulator {
+            bringEmulatorFront(emulator.run)
+        }
+    }
+
+    /// The emulator playing is ended at once (the phone asks for another game, the launcher quits).
+    func endEmulatorNow() {
+        guard let emulator else { return }
+        emulatorStopped = true
+        emulator.run.kill()
     }
 
     private func applicationEnded(_ pid: pid_t?) {
         guard let running, running.app.processIdentifier == pid else { return }
         self.running = nil
         defer { restartIfWaiting() }
+        gameStopped()
         // The game's own menus go with it.
         pausedGame = false
         if overlay == .quickMenu || overlay == .closeGame { overlay = nil }
@@ -2262,8 +3191,10 @@ final class AppModel: ObservableObject {
         exitWatch = nil
         if starting != nil {
             startWatch?.cancel()
+            startCover = nil
             withAnimation(Motion.overlay) { starting = nil }
         }
+        endCover()
         showWindows()
         NSApp.activate(ignoringOtherApps: true)
         if let next = launchAfterExit, let game = games.first(where: { $0.id == next }) {
@@ -2404,7 +3335,7 @@ final class AppModel: ObservableObject {
         withAnimation(Motion.overlay) { pairing = request }
         Sounds.shared.play(.select)
         // A game in front keeps its focus: the phone asks through a card over it instead.
-        if !NSApp.isActive { TrophyBanner.shared.notice(T.text(.phonePairingTitle), detail: T.format(.phoneOpenLauncher, request.deviceName), symbol: "iphone.gen3", sounds: preferences.sounds) }
+        if !NSApp.isActive { TrophyBanner.shared.notice(T.text(.phonePairingTitle), detail: T.format(.phoneOpenLauncher, AppModel.phoneTitle(request.deviceName)), symbol: "iphone.gen3", sounds: preferences.sounds) }
     }
 
     func answerPairing(_ allow: Bool) {
@@ -2420,6 +3351,10 @@ final class AppModel: ObservableObject {
     }
 
     func previewPairing(_ request: PairingRequest) { pairing = request }
+
+    func previewFailure(_ game: Game, _ text: String) { failures[game.id] = text }
+
+    func previewTrophies(_ game: Game, _ set: TrophySet) { trophies[game.id] = set }
 
     func previewPhone(_ name: String, latency: Double?) { phone = (name, latency) }
 
@@ -2574,7 +3509,7 @@ final class AppModel: ObservableObject {
             phoneLookSent = look
             remote.publish(look)
         }
-        let library = RemoteMessage.library(games: games.map(remoteGame), selected: selectedGame?.id, running: (running?.game ?? starting)?.id,
+        let library = RemoteMessage.library(games: games.map(remoteGame), selected: selectedGame?.id, running: (playingGame ?? starting)?.id,
                                             language: preferences.language.rawValue)
         guard library != phoneLibrary else { return }
         phoneLibrary = library
@@ -2598,8 +3533,10 @@ final class AppModel: ObservableObject {
     private var activityStart: (id: String, date: Date)?
 
     /// The game starting, else the one installing, else the next one waiting.
-    private func activityForPhone() -> RemoteActivity? {
-        guard let game = starting ?? games.first(where: { progress[$0.id] != nil }) ?? games.first(where: { queue.contains($0.id) }) else {
+    func activityForPhone() -> RemoteActivity? {
+        // A paused unlock is not what the launcher is busy with: the one that runs is.
+        let busy = games.first { progress[$0.id] != nil && !handPaused.contains($0.id) && !resumeWaiting.contains($0.id) }
+        guard let game = starting ?? busy ?? games.first(where: { queue.contains($0.id) }) else {
             activityStart = nil
             return nil
         }
@@ -2617,15 +3554,17 @@ final class AppModel: ObservableObject {
                               elapsed: Date().timeIntervalSince(activityStart?.date ?? Date()))
     }
 
-    private func remoteGame(_ game: Game) -> RemoteGame {
+    func remoteGame(_ game: Game) -> RemoteGame {
         let state: RemoteGame.State
         switch self.state(of: game) {
-        case .unreadable: state = .unavailable
+        case .unreadable, .needsEmulator: state = .unavailable
         case .locked, .failed: state = .locked
+        // Paused by hand, nothing goes on: as good as locked to the phone, whose Unlock resumes it.
+        case .installing where unlockControl(game) == .paused: state = .locked
         case .queued, .installing: state = .installing
         case .installed(let outdated): state = outdated ? .update : .installed
         case .starting: state = .starting
-        case .running: state = .running
+        case .running, .stopping: state = .running
         }
         let set = trophies[game.id]
         return RemoteGame(id: game.id, name: game.name, state: state, trophies: set.map { "\($0.unlockedCount)/\($0.trophies.count)" },
@@ -2669,19 +3608,23 @@ final class AppModel: ObservableObject {
                 running.app.forceTerminate()
                 return
             }
+            if let emulator, emulator.game.id != id {
+                launchAfterExit = id
+                endEmulatorNow()
+                return
+            }
             withAnimation(Motion.overlay) { selected = index }
-            if let running {
-                NSApp.yieldActivation(to: running.app)
-                running.app.activate()
+            if running != nil || emulator != nil {
+                giveGameFront()
             } else {
                 primaryAction(games[index])
             }
         case .close:
-            if starting != nil { cancelStart() } else { running?.app.forceTerminate() }
+            if starting != nil { cancelStart() } else if emulator != nil { stopRunningGame() } else { running?.app.forceTerminate() }
         case .home:
             // The phone's PS: the quick menu over a game in front, as a controller's does.
             InputModeState.shared.usedPad()
-            if running != nil, !NSApp.isActive { shortcut(.home, hold: false) } else { bringLauncherFront() }
+            if running != nil || emulator != nil, !NSApp.isActive { shortcut(.home, hold: false) } else { bringLauncherFront() }
         case .saveLayout(let id, let layout):
             guard let game = games.first(where: { $0.id == id }) else { return }
             update(game) { $0.phoneLayout = layout }
@@ -2697,14 +3640,13 @@ final class AppModel: ObservableObject {
     /// nothing (macOS tells the launcher it is active a moment after the switch, and the same press
     /// seen again then would switch straight back).
     func togglePlaying() {
-        guard let running, starting == nil else { return bringLauncherFront() }
+        guard running != nil || emulator != nil, starting == nil else { return bringLauncherFront() }
         let now = Date()
         if let last = lastToggle, now.timeIntervalSince(last) < Self.toggleDebounce, now >= last { return }
         lastToggle = now
         if NSApp.isActive {
             Sounds.shared.play(.select)
-            NSApp.yieldActivation(to: running.app)
-            running.app.activate()
+            giveGameFront()
         } else {
             bringLauncherFront()
             Sounds.shared.play(.select)
@@ -2748,6 +3690,7 @@ final class AppModel: ObservableObject {
                         TrophyBanner.shared.show(trophy, sounds: self.preferences.sounds)
                         Feel.shared.vibrate(.trophy)
                         self.tellPhone(trophy)
+                        self.takeTrophyShot(of: game, trophy: trophy)
                     }
                 }
             }
@@ -2756,7 +3699,7 @@ final class AppModel: ObservableObject {
 
     /// The launcher's windows step aside while a game runs. The app itself stays unhidden: a
     /// hidden app's windows, the trophy banner among them, never show.
-    private func hideWindows() {
+    func hideWindows() {
         hiddenWindows = NSApp.windows.filter { $0.isVisible && !($0 is NSPanel) }
         for window in hiddenWindows { window.orderOut(nil) }
     }
@@ -2774,7 +3717,17 @@ final class AppModel: ObservableObject {
 
     /// The log line the diagnosis reads from, so only this start's output counts. A log grown
     /// too big is set aside first; a detailed one is kept under its cap while the game runs.
-    private func markStart(of game: Game, traced: Bool, once: [String: String] = [:]) {
+    /// The log's lines about a start's launch options: what was typed, and the variables the
+    /// launcher set too, whose own value was used.
+    static func launchNotes(_ typed: String?, _ options: LaunchOptions, _ launcher: [String: String]) -> [String] {
+        guard let typed, !options.isEmpty else { return [] }
+        var notes = ["launch options: \(typed)"]
+        let overridden = options.overridden(by: launcher, reserved: Installer.launchScriptVariables)
+        if !overridden.isEmpty { notes.append("launch options: the launcher's own value is used for \(overridden.joined(separator: ", "))") }
+        return notes
+    }
+
+    private func markStart(of game: Game, traced: Bool, once: [String: String] = [:], launch: [String] = []) {
         diagnoses[game.id] = nil
         starts[game.id] = Date()
         lastSessions[game.id] = LastSession(traced: traced)
@@ -2795,7 +3748,8 @@ final class AppModel: ObservableObject {
         // The controllers connected at the start, in the log a crash report reads.
         let pads = Controllers.shared.reportLines.map { "[anyps5-launcher] controllers: \($0)\n" }.joined()
         let onlyThisStart = once.sorted { $0.key < $1.key }.map { "[anyps5-launcher] this start only: \($0.key)=\($0.value)\n" }.joined()
-        let line = "\n\(Diagnosis.startMarker) \(ISO8601DateFormatter().string(from: Date())) \(game.titleID)\(traced ? " trace" : "")\n" + pads + onlyThisStart
+        let launchLines = launch.map { "[anyps5-launcher] \($0)\n" }.joined()
+        let line = "\n\(Diagnosis.startMarker) \(ISO8601DateFormatter().string(from: Date())) \(game.titleID)\(traced ? " trace" : "")\n" + pads + onlyThisStart + launchLines
         if let handle = try? FileHandle(forWritingTo: file) {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(line.utf8))
@@ -2838,7 +3792,7 @@ final class AppModel: ObservableObject {
                 // Steam sees the game end; a crash keeps it open on the report.
                 if self.steamQuitAfter == game.id {
                     self.steamQuitAfter = nil
-                    if found == nil && !withoutWindow { NSApp.terminate(nil) }
+                    if found == nil && !withoutWindow { self.terminateWithoutAsking() }
                 }
             }
         }
@@ -2879,6 +3833,7 @@ final class AppModel: ObservableObject {
         // A resolution only applies to the title whose patch offers it.
         if let resolution = imported.resolution, !resolutionChoices(for: game).contains(resolution) { imported.resolution = nil }
         update(game) { $0 = imported }
+        optionDrafts = optionDrafts.filter { !$0.key.hasSuffix(" " + game.id) }
         show(shared.titleID == game.titleID ? T.text(.settingsImported) : T.format(.settingsImportedOther, shared.game), symbol: "square.and.arrow.down")
     }
 
@@ -2919,18 +3874,64 @@ final class AppModel: ObservableObject {
 
     // MARK: Screenshots and saves
 
-    func screenshots(of game: Game) -> [URL] { Screenshots.list(titleID: game.titleID, in: screenshotsFolder) }
+    func screenshots(of game: Game) -> [URL] { Screenshots.list(titleID: game.titleID, gameName: game.name, in: screenshotsFolder) }
 
     func loadGallery() {
         galleryShots = selectedGame.map(screenshots) ?? []
+        trophyShots = Screenshots.trophyShots(galleryShots)
         galleryIndex = 0
         galleryViewing = false
+    }
+
+    /// The selected game's pictures read again (a new one taken), keeping the focus.
+    func reloadGalleryShots() {
+        galleryShots = selectedGame.map(screenshots) ?? []
+        trophyShots = Screenshots.trophyShots(galleryShots)
+    }
+
+    /// The picture of the trophy focused in the list, when the launcher caught that moment.
+    var focusedTrophyShot: URL? {
+        guard let game = selectedGame, let set = trophies[game.id], set.trophies.indices.contains(trophyIndex) else { return nil }
+        return trophyShots[set.trophies[trophyIndex].id]
+    }
+
+    /// The gallery open on one picture, over the whole screen, as a trophy opens its own.
+    func openGallery(shot: URL) {
+        galleryFrom = overlay == .trophies ? trophyIndex : nil
+        open(.gallery)
+        // The file name is what it is known by: one path may read differently from the listing's.
+        guard let index = galleryShots.firstIndex(where: { $0.lastPathComponent == shot.lastPathComponent }) else { return }
+        galleryIndex = index
+        galleryViewing = true
+    }
+
+    /// Back from the gallery: the trophy list it came from, else home.
+    func leaveGallery() {
+        guard let index = galleryFrom else { return closeOverlay() }
+        galleryFrom = nil
+        open(.trophies)
+        trophyIndex = index
     }
 
     /// The folder the unlocked game reads and writes, its saves included.
     func gameFolder(_ game: Game) -> URL? {
         guard let root = root(of: game) else { return nil }
         return Installer.bundle(for: game, root: root).appendingPathComponent("Contents/Resources/game").resolvingSymlinksInPath()
+    }
+
+    /// Copies a failed unlock's error and the unlock's output, as on Windows and Linux.
+    func copyFailure(_ game: Game) {
+        guard let text = failureText(game) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        show(TC.text(.unlockErrorCopied), symbol: "doc.on.doc")
+    }
+
+    /// The whole of a failed unlock's error, then the unlock's own output when it says more.
+    func failureText(_ game: Game) -> String? {
+        guard let failure = failures[game.id] else { return nil }
+        let log = GameLog.readUnlockLog(titleID: game.titleID)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [failure, log].compactMap { $0 }.filter { !$0.isEmpty }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: "\n\n")
     }
 
     func lastBackup(of game: Game) -> Date? {
@@ -3004,6 +4005,9 @@ final class AppModel: ObservableObject {
     }
 
     func open(_ next: Overlay) {
+        // Home's list of profiles does not come back once the screen opened over it closes.
+        if profileSwitcher != ProfileSwitcherState() { profileSwitcher = ProfileSwitcherState() }
+        if case .switcher = focus { focus = .tiles }
         if next == .settings {
             settingsQuery = ""
             settingsSearchFocused = false
@@ -3012,6 +4016,7 @@ final class AppModel: ObservableObject {
         panelCategory = 0
         panelRow = 0
         panelInRows = next == .gameSettings || next == .confirmUninstall || next == .controls || next == .updateChoice || next == .crashReport || next == .noSpace
+            || next == .joinBlocked || next == .joinOrHost
             || next == .updateRequired || next == .gameFiles
         // The controls panel opens on its first key, below the hint.
         if next == .controls {
@@ -3022,7 +4027,7 @@ final class AppModel: ObservableObject {
             trophyIndex = 0
             revealedTrophies = []
         }
-        if next == .gallery { loadGallery() }
+        if next == .gallery || next == .trophies { loadGallery() }
         if next == .advanced || next == .updateRequired { panelRow = 1 }
         panelInRows = panelInRows || next == .advanced || next == .themes || next == .studio || next == .friends || next == .party
         if next == .friends { refreshFriends() }
@@ -3046,6 +4051,7 @@ final class AppModel: ObservableObject {
     }
 
     func closeOverlay() {
+        galleryFrom = nil
         // A zip's question closed some other way than its rows: Not Now.
         if overlay == .gameFiles, gameFiles.working == nil, let archive = gameFiles.asked?.archive { gameFilesWork.later.insert(archive.url.path) }
         endCapture()
@@ -3097,3 +4103,12 @@ enum Rosetta {
     }
 }
 
+
+/// What the model does with an unlock under way: an Installer, or a stand-in in the tests.
+protocol UnlockWork: AnyObject {
+    func pause()
+    func resume()
+    func cancel()
+}
+
+extension Installer: UnlockWork {}
