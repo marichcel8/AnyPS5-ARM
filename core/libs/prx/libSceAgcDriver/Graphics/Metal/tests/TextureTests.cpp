@@ -12,6 +12,10 @@
 #include <string>
 #include <vector>
 
+// TextureFormat.cpp asks libc whether run reporting is on; the test does not link libc.
+extern "C" bool LibcRunReportEnabled_nid_no_patch() noexcept { return false; }
+
+
 namespace {
 
 using namespace AgcDriver::Graphics;

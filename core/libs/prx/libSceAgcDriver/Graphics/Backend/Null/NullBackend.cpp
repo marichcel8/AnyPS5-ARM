@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/Backend/Backend.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PadStatusOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DccMetadata.hpp"
@@ -375,6 +376,10 @@ namespace AgcDriver {
 void ReportNanSpeculationCounters(const char*) {}
 
 void PerformanceOverlay::SetDriverCounters(OverlayDriverCounters (*)()) {}
+
+void PerformanceOverlay::Toggle() {}
+
+std::optional<std::vector<std::string>> PadStatusOverlayLines() { return std::nullopt; }
 
 std::optional<std::uint64_t> ReadProcessPrivateBytes() { return std::nullopt; }
 

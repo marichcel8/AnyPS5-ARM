@@ -54,6 +54,7 @@ int main() {
     constexpr std::int32_t notSupported = static_cast<std::int32_t>(0x81960007);
     std::uint8_t param[64]{};
 
+    using Capture = int (APS5_VABI*)(const void*, std::int32_t*);
     std::int32_t reqId = 7;
     constexpr std::int32_t invalidParam = static_cast<std::int32_t>(0x81960002);
     const auto checkExtended = [&]<typename TParam>(int (APS5_VABI* capture)(const TParam*, std::int32_t*), std::uint64_t size) {
@@ -74,10 +75,8 @@ int main() {
             Require(capture(reinterpret_cast<const TParam*>(fields), nullptr) == invalidParam);
         }
     };
-#ifndef SHARE_NATIVE_BACKEND
     checkExtended(sceShareCaptureScreenshotExtended, 24);
     checkExtended(sceShareCaptureVideoClipExtended, 40);
-#endif
 
     GuestArena::GuestArenaSetHostReadHook_nid_no_patch(ClobberErrno);
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(ClobberErrno);
@@ -131,7 +130,6 @@ int main() {
     Require(sceShareGetCurrentStatus(0, reinterpret_cast<ShareCurrentStatus*>(status)) == invalidParam);
     Require(status[0] == 0x5a);
     Require(sceShareGetCurrentStatus(1, nullptr) == invalidParam);
-#ifndef SHARE_NATIVE_BACKEND
     Require(sceShareGetCurrentStatus(1, reinterpret_cast<ShareCurrentStatus*>(0x10)) == invalidParam);
     std::uint32_t running[2]{0xffffffffu, 0x5a5a5a5au};
     Require(sceShareGetRunningStatus(running) == 0);
@@ -154,6 +152,5 @@ int main() {
     GuestArena::GuestArenaSetHostReadHook_nid_no_patch(nullptr);
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
     Require(sceShareTerminate() == 0);
-#endif
     return 0;
 }

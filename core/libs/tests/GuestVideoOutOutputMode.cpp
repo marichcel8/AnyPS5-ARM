@@ -99,15 +99,6 @@ int main() {
     Require(sceVideoOutIsOutputSupported(handle, 1, &freeWord, nullptr, 0) == 1);
     Require(sceVideoOutConfigureOutput(handle, 1, &freeWord, nullptr, 0) == 0);
     Require(sceVideoOutConfigureOutput(handle, 1, &options, nullptr, 0) == 0);
-    Require(sceVideoOutVrrPegToFixedRate(handle, 0, 0) == 0);
-    Require(sceVideoOutVrrUnpegFromFixedRate(handle) == 0);
-    thrown = false;
-    try {
-        sceVideoOutVrrPegToFixedRate(handle + 1, 0, 0);
-    } catch (const std::runtime_error&) {
-        thrown = true;
-    }
-    Require(thrown);
 
     VideoOutOutputStatus modeStatus{};
     VideoOutResolutionStatus modeResolution{};

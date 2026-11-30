@@ -1,7 +1,3 @@
-#ifdef __APPLE__
-#include <crt_externs.h>
-#include <mach-o/dyld.h>
-#endif
 #include "prx/libc/include/Api.hpp"
 #include "prx/libSceLibcInternal/include/Api.hpp"
 #include "prx/libSceLibcInternal/include/Spawn.hpp"
@@ -323,10 +319,6 @@ static std::int32_t SpawnChildExplicit(const char* role, std::int32_t* processId
 static std::int32_t SpawnChild(const char* role) {
     std::int32_t processId = 0;
     Check(SpawnChildExplicit(role, &processId) > 0);
-#ifndef _WIN32
-    spawnedChild = processId;
-    std::signal(SIGABRT, KillSpawnedChild);
-#endif
     return processId;
 }
 
@@ -565,8 +557,6 @@ static void CheckSpawnedChild(const char* role, int expectedCode) {
     if (std::strcmp(role, "child-sleep") == 0)
         Check(waitpid_nid_postfix(processId, &status, 1) == 0);
     Check(waitpid_nid_postfix(processId, &status, 0) == processId);
-    if ((status & 0x7f) != 0 || ((status >> 8) & 0xff) != expectedCode)
-        std::fprintf(stderr, "posix_spawn child %s: status 0x%x, expected exit code %d\n", role, static_cast<unsigned>(status), expectedCode);
     Check((status & 0x7f) == 0 && ((status >> 8) & 0xff) == expectedCode);
     status = -1;
     Check(waitpid_nid_postfix(processId, &status, 0) == -1 && *__error_nid_postfix() == 10);
