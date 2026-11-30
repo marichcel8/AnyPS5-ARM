@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -149,7 +150,7 @@ void padStatusBinding() {
     }
     require(padStatus == 1, "the pad status has more than one default input");
     require(onF9 == 1, "another default binding uses F9");
-    require(Pad::InputMapping.size() == 43, "the default bindings changed besides the pad status and host volume keys");
+    require(Pad::InputMapping.size() == 45, "the default bindings changed besides the pad status, host volume and reload keys");
     useConfig("ShowPadStatus = KEY:F4\n");
     const auto moved = Pad::LoadInputMapping();
     require(padStatusBindingsOn(moved, SDL_SCANCODE_F4) == 1 && padStatusBindingsOn(moved, SDL_SCANCODE_F9) == 0, "the pad status key moves to another key");
@@ -227,6 +228,31 @@ void toggleMuteAction() {
     require(rejects("ToggleMute = KEY:NoSuchKey\n"), "ToggleMute refuses an unknown key name");
     require(rejects("ToggleMute =\n"), "ToggleMute refuses an empty source");
     require(rejects("ToggleMute = F2\n"), "ToggleMute refuses a source without a type");
+}
+
+void toggleBorderlessAction() {
+    useConfig("toggleborderless = KEY:F2\nToggleBorderless = KEY:F3\n");
+    const auto keys = keysFor(Pad::InputControl::ToggleBorderless);
+    require(keys.size() == 2 && hasKey(keys, SDL_SCANCODE_F2) && hasKey(keys, SDL_SCANCODE_F3), "ToggleBorderless takes a first key and an alternate, case-insensitively");
+    useConfig("ToggleBorderless = KEY:F4\nToggleBorderless = KEY:F4\n");
+    const auto duplicated = keysFor(Pad::InputControl::ToggleBorderless);
+    require(duplicated.size() == 1 && duplicated[0] == SDL_SCANCODE_F4, "a duplicate ToggleBorderless line is ignored");
+    require(rejects("ToggleBorderless = MOUSE:Left\n"), "ToggleBorderless refuses a mouse button");
+    require(rejects("ToggleBorderless = MOUSE:X1\n"), "ToggleBorderless refuses another mouse button");
+    require(rejects("ToggleBorderless = WHEEL:Up\n"), "ToggleBorderless refuses the mouse wheel");
+    require(rejects("ToggleBorderless = PAD:Options+R1\n"), "ToggleBorderless refuses a controller chord");
+    require(rejects("ToggleBorderless = KEY:NoSuchKey\n"), "ToggleBorderless refuses an unknown key name");
+    require(rejects("ToggleBorderless =\n"), "ToggleBorderless refuses an empty source");
+    require(rejects("ToggleBorderless = F2\n"), "ToggleBorderless refuses a source without a type");
+}
+
+void toggleBorderlessDefault() {
+    useConfig("Cross = KEY:F\n");
+    const auto keys = keysFor(Pad::InputControl::ToggleBorderless);
+    require(keys.size() == 1 && keys[0] == SDL_SCANCODE_F2, "F2 is the only default ToggleBorderless key");
+    useConfig("ToggleBorderless = KEY:F4\n");
+    const auto moved = keysFor(Pad::InputControl::ToggleBorderless);
+    require(moved.size() == 1 && moved[0] == SDL_SCANCODE_F4, "a ToggleBorderless line replaces the built-in key");
 }
 
 void volumeDownDefault() {
@@ -336,6 +362,26 @@ void mouseLookReject() {
     require(rejects("MouseStickTarget = Left\nMouseStickTarget = Right\n"), "a mouse stick target given twice is rejected");
 }
 
+void toggleActionsParse() {
+    useConfig("ToggleActions = R2, L1 ; sticky\nR2 = KEY:Z\n");
+    const auto configuration = Pad::LoadInputMapping();
+    const auto expected = static_cast<std::uint32_t>(Pad::PadButton::R2) | static_cast<std::uint32_t>(Pad::PadButton::L1);
+    require(configuration.toggleButtons == expected, "ToggleActions lists the pad buttons it names");
+    useConfig("toggleactions = square\n");
+    require(Pad::LoadInputMapping().toggleButtons == static_cast<std::uint32_t>(Pad::PadButton::Square), "ToggleActions is read case-insensitively");
+    useConfig("Cross = KEY:F\n");
+    require(Pad::LoadInputMapping().toggleButtons == 0, "no ToggleActions line leaves every action held");
+}
+
+void toggleActionsReject() {
+    require(rejects("ToggleActions = LeftStickUp\n"), "ToggleActions refuses a stick direction");
+    require(rejects("ToggleActions = ToggleMouse\n"), "ToggleActions refuses an emulator action");
+    require(rejects("ToggleActions = Fly\n"), "ToggleActions refuses an unknown action");
+    require(rejects("ToggleActions =\n"), "an empty ToggleActions is rejected");
+    require(rejects("ToggleActions = R2,,L1\n"), "an empty entry in ToggleActions is rejected");
+    require(rejects("ToggleActions = R2\nToggleActions = L1\n"), "ToggleActions given twice is rejected");
+}
+
 void nonAsciiPaths() {
     const std::u8string name = u8"anyps5-input-\u00fc-\u65e5\u672c-" + std::u8string(root.filename().u8string());
     const auto directory = root / std::filesystem::path(name);
@@ -390,6 +436,25 @@ void stickModifier() {
     require(rejects("StickModifierScale = 1.5\n"), "a stick modifier scale above 1 is rejected");
     require(rejects("StickModifierScale = half\n"), "a non-numeric stick modifier scale is rejected");
     require(rejects("StickModifierScale = 0.5\nStickModifierScale = 0.6\n"), "a stick modifier scale given twice is rejected");
+}
+
+void wheelTilt() {
+    const auto tiltBindings = [](const Pad::InputConfiguration& configuration, Pad::PadButton button, int tilt) {
+        return std::count_if(configuration.bindings.begin(), configuration.bindings.end(), [button, tilt](const Pad::InputBinding& binding) {
+            return binding.control == Pad::InputControl::Button && binding.button == button && binding.wheelTilt == tilt && binding.wheelDirection == 0 &&
+                binding.key == SDL_SCANCODE_UNKNOWN && binding.mouseButton == Pad::MouseButton::None;
+        });
+    };
+    useConfig("Cross = KEY:F\n");
+    auto configuration = Pad::LoadInputMapping();
+    require(std::none_of(configuration.bindings.begin(), configuration.bindings.end(), [](const Pad::InputBinding& binding) { return binding.wheelTilt != 0; }), "no action tilts the wheel by default");
+    useConfig("Left = WHEEL:Left\nRight = WHEEL:right\nRight = WHEEL:RIGHT\nCross = WHEEL:Left\n");
+    configuration = Pad::LoadInputMapping();
+    require(tiltBindings(configuration, Pad::PadButton::Left, -1) == 1, "WHEEL:Left tilts the wheel left");
+    require(tiltBindings(configuration, Pad::PadButton::Right, 1) == 1, "WHEEL:Right tilts the wheel right once despite a repeated line");
+    require(tiltBindings(configuration, Pad::PadButton::Cross, -1) == 1, "a wheel tilt maps to any pad button");
+    require(rejects("LeftStickLeft = WHEEL:Left\n"), "a wheel tilt cannot move a stick");
+    require(rejects("Up = WHEEL:Sideways\n"), "an unknown wheel direction is rejected");
 }
 
 void keyboardRamp() {
@@ -556,6 +621,7 @@ int main() try {
     settingsDefault();
     settingsParse();
     settingsReject();
+    wheelTilt();
     performanceOverlayBinding();
     screenshotBinding();
     padStatusBinding();
@@ -567,6 +633,8 @@ int main() try {
     hostVolumeActionNamesAreExact();
     volumeDownAction();
     volumeDownDefault();
+    toggleBorderlessAction();
+    toggleBorderlessDefault();
     volumeUpAction();
     volumeUpDefault();
     mouseLookDefault();
@@ -578,10 +646,20 @@ int main() try {
     profileNames();
     profileOverridesShared();
     toggleMouseDefaults();
+    toggleActionsParse();
+    toggleActionsReject();
     nonAsciiPaths();
     deadzoneOffMatchesRawSticks();
     deadzoneShapesSticks();
-    layouts();
+    snapshotSwap();
+    parserValidText();
+    parserInvalidText();
+    parserPartialText();
+    reloadInputMappingAction();
+    reloadErrorNamesLine();
+    padChordParse();
+    controllerButtonOverrides();
+    watchStampsAndDebounce();
     std::filesystem::remove_all(root);
     std::cout << "input mapping tests passed\n";
     return 0;

@@ -14,7 +14,7 @@ std::uint32_t* WriteFlip(CommandBuffer* buf, std::uint32_t videoOutHandle, std::
 extern "C" {
 
 uint32_t* APS5_VABI sceAgcDcbSetFlip(CommandBuffer* buf, uint32_t videoOutHandle, int32_t displayBufferIndex, uint32_t flipMode, int64_t flipArg);
-uint32_t* APS5_VABI sceAgcDcbPrimeUtcl2(CommandBuffer* buf, const volatile void* address, uint32_t sizeInBytes);
+uint32_t* APS5_VABI sceAgcDcbPrimeUtcl2(CommandBuffer* buf, std::uint32_t cachePermission, std::uint32_t primeMode, const volatile void* address, std::uint32_t pageCount);
 std::uint32_t APS5_VABI sceAgcDcbPrimeUtcl2GetSize();
 
 }

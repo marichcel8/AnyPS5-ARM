@@ -108,6 +108,7 @@ downloads/
 !/docs/run-report.schema.json
 !/docs/run-report-fixtures/*.json
 !tools/titles.json
+!tools/input-mapper/package.json
 
 !/assets/*.jpg
 !/assets/*.png
@@ -119,11 +120,10 @@ cookies.txt
 
 .env
 .env.local
-
-!docs/screenshots/*.jpg
-!docs/games/img/*.jpg
-tools/macos/converter/.build/
-tools/macos/launcher/.build/
-
-# The Hub index is shared on purpose.
-!hub/themes.json
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*

@@ -14,7 +14,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#ifndef _WIN32
+#ifdef __linux__
 #include <sys/resource.h>
 #ifndef RUSAGE_THREAD
 // macOS counts faults only per process.
