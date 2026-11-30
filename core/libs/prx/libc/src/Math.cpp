@@ -6243,7 +6243,6 @@ int APS5_VABI feupdateenv_nid_postfix(const GuestFloatingPointEnvironment* envir
     GuestCpu::SetMxcsr(GuestCpu::Mxcsr() | pending);
     GuestCpu::X87Wait();
     return 0;
-#endif
 }
 
 int APS5_VABI fegetenv_nid_postfix(GuestFloatingPointEnvironment* environment) {
