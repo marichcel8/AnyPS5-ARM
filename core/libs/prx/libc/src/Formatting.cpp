@@ -148,7 +148,7 @@ bool HasNarrowCharacterScan(const char* format) {
     return HasNarrowScan(format, "c");
 }
 #endif
-#if defined(_WIN32) || APS5_SYSV_GUEST_ARGS
+#if 1
 bool ScansInProcess(const char* format) {
     return HasGuestWideScan(format) || HasNarrowScan(format, "cxXipaAeEfFgG");
 }
