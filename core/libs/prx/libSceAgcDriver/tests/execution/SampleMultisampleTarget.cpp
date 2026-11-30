@@ -1263,7 +1263,7 @@ void UniformInitialRefusals(AgcDriver::VulkanDevice& device) {
     Require(current && current->active == original->active && original->active->load(std::memory_order_acquire), "refused replacement retired the original owner");
     CheckUniform(LoadSamples(device, block), Ones, "after refused owner replacement");
     Block depthMemory(4u * BlockBytes, true), htile(BlockBytes, true);
-    DepthTarget depth{depthMemory.Address(), 0u, {Side, Side}, VK_FORMAT_D32_SFLOAT, 0.0f, 0u, htile.Address(), false, Samples};
+    DepthTarget depth{depthMemory.Address(), 0u, {Side, Side}, VK_FORMAT_D16_UNORM, 0.0f, 0u, htile.Address(), false, Samples};
     depth.depthSwizzle = 24u;
     depth.iterate256 = depth.htilePipeAligned = depth.htileDepthOnly = true;
     {
