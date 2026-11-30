@@ -278,6 +278,9 @@ void* GuestAllocationsBegin_nid_postfix() {
 
 void GuestAllocationsEnd_nid_postfix(void* mutation) noexcept {
     auto* state = static_cast<MutationState*>(mutation);
+    struct DepthRelease {
+        ~DepthRelease() { --mutationDepth; }
+    } depthRelease;
     auto& spans = state->replaced;
     bool complete = !state->untracked;
     try {
