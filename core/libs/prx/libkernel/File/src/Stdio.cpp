@@ -57,7 +57,7 @@ static constexpr std::uint64_t KERNEL_MNT_RDONLY = 0x1;
 static constexpr std::uint64_t KERNEL_MNT_NOEXEC = 0x4;
 static constexpr std::uint64_t KERNEL_MNT_NOSUID = 0x8;
 
-#ifdef __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
 struct PositionedLock {
     std::mutex mutex;
 };
@@ -1662,6 +1662,10 @@ static int KernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
     if (buf == nullptr) return SceErrorFromErrno(GUEST_EFAULT);
     if (nbytes <= 0) return SceErrorFromErrno(GUEST_EINVAL);
     return File::ReadDirectoryDescriptor(fd, buf, nbytes, basep);
+}
+
+int APS5_VABI sceKernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
+    return File::RunKernelFileCall([&] { return KernelGetdirentries(fd, buf, nbytes, basep); });
 }
 
 int APS5_VABI sceKernelGetdents(int fd, char* buf, int nbytes) {
