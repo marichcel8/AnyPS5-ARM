@@ -16118,6 +16118,21 @@ void commandStateTests() {
     statePipelines.clear();
 }
 
+void LastVertexFirstListTests() {
+    using namespace AgcDriver::Graphics;
+    using List = std::vector<std::uint32_t>;
+    const List six{0, 1, 2, 3, 4, 5};
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, six, std::nullopt) == List{2, 0, 1, 5, 3, 4}, "triangle list rotation");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, List{0, 1, 2, 3, 4}, std::nullopt) == List{2, 0, 1, 3, 2, 1, 4, 2, 3}, "triangle strip rotation");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, List{0, 1, 2, 3}, std::nullopt) == List{2, 0, 1, 3, 0, 2}, "triangle fan rotation");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_LINE_LIST, List{0, 1, 2, 3, 4}, std::nullopt) == List{1, 0, 3, 2}, "line list rotation");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, List{0, 1, 2}, std::nullopt) == List{1, 0, 2, 1}, "line strip rotation");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, List{0, 1, 2, 0xffffu, 3, 4, 5, 6}, 0xffffu) == List{2, 0, 1, 5, 3, 4, 6, 5, 4}, "triangle strip restart");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, List{0, 1, 0xffffu, 2, 3, 4}, 0xffffu) == List{4, 2, 3}, "triangle list restart drops the incomplete run");
+    Require(LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, List{0, 1}, std::nullopt).empty(), "incomplete triangle");
+    expectFailure([] { LastVertexFirstList(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, List{0, 1, 2}, std::nullopt); }, "last provoking vertex is unsupported for this primitive topology");
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     _putenv_s("APS5_PIN_WAIT_MS", "200");
