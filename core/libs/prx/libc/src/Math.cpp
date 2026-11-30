@@ -5402,9 +5402,18 @@ float APS5_VABI cbrtf_nid_postfix(float x) {
     return static_cast<float>(T);
 }
 static long double PartialRemainder(long double x, long double y, std::uint16_t* status) {
+#if defined(__x86_64__)
     long double remainder;
     asm("1:\n\tfprem1\n\tfnstsw %%ax\n\ttestw $0x400, %%ax\n\tjnz 1b" : "=t"(remainder), "=a"(*status) : "0"(x), "u"(y));
     return remainder;
+#else
+    // fprem1 leaves the low three quotient bits in C1 (bit 9), C3 (bit 14) and C0 (bit 8) of the status word.
+    int quotient = 0;
+    const long double remainder = std::remquo(x, y, &quotient);
+    const unsigned bits = static_cast<unsigned>(quotient) & 7u;
+    *status = static_cast<std::uint16_t>(((bits & 1u) << 9) | (((bits >> 1) & 1u) << 14) | (((bits >> 2) & 1u) << 8));
+    return remainder;
+#endif
 }
 
 static void SetRemainderDomainError(long double x, long double y) {

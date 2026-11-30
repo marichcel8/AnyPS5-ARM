@@ -1166,10 +1166,18 @@ int APS5_VABI vsprintf_s_nid_postfix(char* buffer, size_t size, const char* form
 }
 
 int APS5_VABI sprintf_s_nid_postfix(char* buffer, size_t size, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
+#if APS5_SYSV_GUEST_ARGS
+    APS5_GUEST_VA_START(args, format, 3, 0);
+#else
+    std::va_list args;
+    va_start(args, format);
+#endif
     const int result = FormatTerminated("sprintf_s: bad argument", "sprintf_s: bad format argument", "sprintf_s: buffer overflow", buffer, size, format, args);
-    __builtin_sysv_va_end(args);
+#if APS5_SYSV_GUEST_ARGS
+    APS5_GUEST_VA_END(args);
+#else
+    va_end(args);
+#endif
     return result;
 }
 

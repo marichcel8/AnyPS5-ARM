@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBC_INCLUDE_GUESTLONGDOUBLE_HPP
 #define CORE_LIBS_PRX_LIBC_INCLUDE_GUESTLONGDOUBLE_HPP
 
+#include <cfloat>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -15,10 +16,11 @@ inline constexpr std::size_t GuestLongDoubleBytes = 16;
 static_assert(std::numeric_limits<long double>::digits == 64 || std::numeric_limits<long double>::digits == 113 || std::numeric_limits<long double>::digits == 53);
 
 inline long double GuestLongDoubleLoad(const void* source) {
+#if LDBL_MANT_DIG == 53
+    return X87Extended::Load(source);
+#else
     long double value;
-    if constexpr (std::numeric_limits<long double>::digits == 53) {
-        return X87Extended::Load(source);
-    } else if constexpr (std::numeric_limits<long double>::digits == 64) {
+    if constexpr (std::numeric_limits<long double>::digits == 64) {
         static_assert(sizeof(value) == GuestLongDoubleBytes);
         std::memcpy(&value, source, sizeof(value));
     } else {
@@ -34,14 +36,16 @@ inline long double GuestLongDoubleLoad(const void* source) {
         std::memcpy(reinterpret_cast<unsigned char*>(&value) + 8, &high, sizeof(high));
     }
     return value;
+#endif
 }
 
 inline void GuestLongDoubleStore(void* target, long double value) {
-    if constexpr (std::numeric_limits<long double>::digits == 53) {
-        unsigned char bytes[GuestLongDoubleBytes] = {};
-        X87Extended::Store(bytes, value);
-        std::memcpy(target, bytes, sizeof(bytes));
-    } else if constexpr (std::numeric_limits<long double>::digits == 64) {
+#if LDBL_MANT_DIG == 53
+    unsigned char bytes[GuestLongDoubleBytes] = {};
+    X87Extended::Store(bytes, value);
+    std::memcpy(target, bytes, sizeof(bytes));
+#else
+    if constexpr (std::numeric_limits<long double>::digits == 64) {
         std::memcpy(target, &value, sizeof(value));
     } else {
         std::uint64_t low;
@@ -57,6 +61,7 @@ inline void GuestLongDoubleStore(void* target, long double value) {
         std::memcpy(bytes + 8, &signExponent, sizeof(signExponent));
         std::memcpy(target, bytes, sizeof(bytes));
     }
+#endif
 }
 
 }

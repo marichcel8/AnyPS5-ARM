@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <complex>
+#include <cfenv>
 #include <cstdint>
 #include <cstring>
 #include <limits>

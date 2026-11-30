@@ -32,6 +32,7 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <array>
+#include <cstring>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -250,7 +251,11 @@ template <class TValue>
 TValue LoadAddressValue(TValue* address) {
     if (reinterpret_cast<std::uintptr_t>(address) % alignof(TValue) == 0) return std::atomic_ref<TValue>(*address).load();
     TValue value;
+#if defined(__x86_64__)
     asm volatile("mov %1, %0" : "=r"(value) : "m"(*reinterpret_cast<const unsigned char (*)[sizeof(TValue)]>(address)));
+#else
+    std::memcpy(&value, const_cast<const void*>(static_cast<const volatile void*>(address)), sizeof(value));
+#endif
     return value;
 }
 

@@ -558,6 +558,11 @@ static bool ProcessCpuTimeNanos(bool countKernel, std::uint64_t* nanos) {
     return true;
 }
 
+static bool ProcessCpuResolutionNanos(std::uint64_t* nanos) {
+    *nanos = 100ULL;
+    return true;
+}
+
 #else
 #ifdef __APPLE__
 static std::uint64_t CurrentThreadCpuNanos() {
@@ -581,6 +586,11 @@ static bool ProcessCpuTimeNanos(bool countSystem, std::uint64_t* nanos) {
         return static_cast<std::uint64_t>(time.tv_sec) * 1000000ULL + static_cast<std::uint64_t>(time.tv_usec);
     };
     *nanos = (toMicros(usage.ru_utime) + (countSystem ? toMicros(usage.ru_stime) : 0ULL)) * 1000ULL;
+    return true;
+}
+
+static bool ProcessCpuResolutionNanos(std::uint64_t* nanos) {
+    *nanos = 1000ULL;
     return true;
 }
 #endif

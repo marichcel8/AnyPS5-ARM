@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cfenv>
 #include <cmath>
+#include <cfloat>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -798,6 +799,7 @@ float APS5_VABI _FLog_nid_postfix(float x, int base) {
     return base == 0 ? logf_nid_postfix(x) : log2f_nid_postfix(x);
 }
 
+#if LDBL_MANT_DIG == 64
 long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
     static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64);
     std::uint64_t mantissa;
@@ -840,6 +842,14 @@ long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
     if (base > 0) return ((0xa937287195355babp-89L * y - (q * 0xde5bd8a937287195p-65L + -0xa13ef3fde623e256p-87L * e)) + y * 0x1.bcb7bp-2f) + e * 0x1.34413p-2f;
     return ((q * -0xb8aa3b295c17f0bcp-63L + 0xa5705fc2eefa1ffbp-89L * y) + y * 0x1.715476p+0f) + e;
 }
+
+#else
+long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
+    if (base > 0) return log10l_nid_postfix(x);
+    return base == 0 ? logl_nid_postfix(x) : log2l_nid_postfix(x);
+}
+
+#endif
 
 long double APS5_VABI _LDivide_nid_postfix(long double x, long double y) {
     return x / y;

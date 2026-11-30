@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cfloat>
+#include "prx/libc/include/X87Extended.hpp"
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -353,17 +354,30 @@ inline constexpr short FiniteCode = -1;
 inline constexpr short ZeroCode = 0;
 inline constexpr short InfiniteCode = 1;
 
-#if LDBL_MANT_DIG == 64
 inline ExtendedWords WordsOf(const long double& value) {
     ExtendedWords words;
+#if LDBL_MANT_DIG == 64
     std::memcpy(&words.mantissa, &value, sizeof(words.mantissa));
     std::memcpy(&words.signExponent, reinterpret_cast<const unsigned char*>(&value) + 8, sizeof(words.signExponent));
+#else
+    unsigned char bytes[16] = {};
+    X87Extended::Store(bytes, value);
+    std::memcpy(&words.mantissa, bytes, sizeof(words.mantissa));
+    std::memcpy(&words.signExponent, bytes + 8, sizeof(words.signExponent));
+#endif
     return words;
 }
 
 inline void StoreWords(long double& value, const ExtendedWords& words) {
+#if LDBL_MANT_DIG == 64
     std::memcpy(&value, &words.mantissa, sizeof(words.mantissa));
     std::memcpy(reinterpret_cast<unsigned char*>(&value) + 8, &words.signExponent, sizeof(words.signExponent));
+#else
+    unsigned char bytes[16] = {};
+    std::memcpy(bytes, &words.mantissa, sizeof(words.mantissa));
+    std::memcpy(bytes + 8, &words.signExponent, sizeof(words.signExponent));
+    value = X87Extended::Load(bytes);
+#endif
 }
 
 inline short SpecialCode(const ExtendedWords& words) {
@@ -457,7 +471,5 @@ struct Precision<long double> {
     static long double Ldexp(long double value, int exponent) { return ldexpl_nid_postfix(value, exponent); }
     static void Raise(int exceptions) { _Feraise_nid_postfix(exceptions); }
 };
-
-#endif
 
 }

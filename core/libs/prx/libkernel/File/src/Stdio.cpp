@@ -1913,8 +1913,6 @@ static int KernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
 }
 #endif
 
-#endif
-
 int APS5_VABI sceKernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
     return File::RunKernelFileCall([&] { return KernelGetdirentries(fd, buf, nbytes, basep); });
 }
@@ -1922,6 +1920,8 @@ int APS5_VABI sceKernelGetdirentries(int fd, char* buf, int nbytes, int64_t* bas
 int APS5_VABI sceKernelGetdents(int fd, char* buf, int nbytes) {
     return sceKernelGetdirentries(fd, buf, nbytes, nullptr);
 }
+
+#endif
 
 int APS5_VABI getdirentries_nid_postfix(int fd, char* buf, int nbytes, int64_t* basep) {
     return PosixResult(sceKernelGetdirentries(fd, buf, nbytes, basep));
