@@ -309,3 +309,4 @@ extern "C" int AgcDriverOverlayCorner_nid_postfix() { return 0; }
 extern "C" std::uint64_t AgcDriverProcessFootprint_nid_postfix() { return 0; }
 
 extern "C" std::uint64_t AgcDriverGeneratedFrames_nid_postfix() { return 0; }
+extern "C" std::uint64_t AgcDriverUpscaledSource_nid_postfix() { return 0; }
