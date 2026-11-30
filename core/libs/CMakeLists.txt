@@ -296,6 +296,11 @@ add_library(webrtc_yuv STATIC EXCLUDE_FROM_ALL
 target_include_directories(webrtc_yuv PUBLIC ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/include)
 set_target_properties(webrtc_yuv PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 target_compile_options(webrtc_yuv PRIVATE -w)
+if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+    # Only the portable and gcc-style x86 sources are built here, so the ARM NEON, dot product, I8MM,
+    # SVE and SME row and scale kernels (separate files) stay off.
+    target_compile_definitions(webrtc_yuv PUBLIC LIBYUV_DISABLE_NEON LIBYUV_DISABLE_NEON_DOTPROD LIBYUV_DISABLE_NEON_I8MM LIBYUV_DISABLE_SVE LIBYUV_DISABLE_SME)
+endif()
 target_link_libraries(libwebrtc PRIVATE webrtc_yuv)
 if(MINGW OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(libwebrtc PRIVATE LINKER:--exclude-libs,ALL)

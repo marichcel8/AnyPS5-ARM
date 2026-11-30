@@ -27,6 +27,8 @@ function(add_bundled_libpng)
         ${pngSourceDir}/pngwutil.c)
     target_include_directories(png_backend PUBLIC ${pngSourceDir} ${pngBinaryDir})
     target_compile_options(png_backend PRIVATE -w)
+    # The ARM NEON filters live in libpng/arm/, which this build does not compile.
+    target_compile_definitions(png_backend PRIVATE PNG_ARM_NEON_OPT=0)
     target_link_libraries(png_backend PUBLIC zlibstatic)
     set_target_properties(png_backend PROPERTIES
         POSITION_INDEPENDENT_CODE ON

@@ -58,9 +58,11 @@ function(add_bundled_pixman)
         ${pixmanSourceDir}/pixman-timer.c
         ${pixmanSourceDir}/pixman-trap.c
         ${pixmanSourceDir}/pixman-utils.c)
+    # pixman-x86.c carries its own feature guards and defines _pixman_x86_get_implementations, which
+    # pixman-implementation.c references on every host.
+    target_sources(pixman_backend PRIVATE ${pixmanSourceDir}/pixman-x86.c)
     if(pixmanX86)
         target_sources(pixman_backend PRIVATE
-            ${pixmanSourceDir}/pixman-x86.c
             ${pixmanSourceDir}/pixman-sse2.c
             ${pixmanSourceDir}/pixman-ssse3.c)
         set_source_files_properties(${pixmanSourceDir}/pixman-sse2.c PROPERTIES COMPILE_OPTIONS -msse2)

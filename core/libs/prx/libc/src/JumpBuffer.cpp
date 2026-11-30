@@ -223,7 +223,13 @@ asm(".text\n"
     "    ldr x11, [x9, #192]\n"
     "    mov sp, x11\n"
     "    mov w0, w10\n"
-    "    ret\n");
+    "    ret\n"
+    ".p2align 2\n"
+    APS5_ASM_FUNCTION("_setjmp_nid_postfix")
+    "    b " APS5_ASM_SYMBOL("setjmp_nid_postfix") "\n"
+    ".p2align 2\n"
+    APS5_ASM_FUNCTION("_longjmp_nid_postfix")
+    "    b " APS5_ASM_SYMBOL("longjmp_nid_postfix") "\n");
 
 extern "C" {
 
