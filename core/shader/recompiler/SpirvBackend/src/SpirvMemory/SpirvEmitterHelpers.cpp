@@ -166,9 +166,9 @@ void CheckBindings(const IrProgram& program, const CompiledBindingLayout& bindin
     }
 }
 
-void EmitBaseHeader(SpirvModule& module, const IrProgram& program, bool deviceAddressStore) {
+void EmitBaseHeader(SpirvModule& module, const IrProgram& program, bool deviceAddressStore, bool meshAsCompute) {
     module.EmitCapability(spv::CapabilityShader);
-    const bool physical = program.Info().usesDma || program.Resources().stage == IrShaderStage::Mesh || deviceAddressStore;
+    const bool physical = program.Info().usesDma || (program.Resources().stage == IrShaderStage::Mesh && !meshAsCompute) || deviceAddressStore;
     if (physical) {
         module.EmitCapability(spv::CapabilityInt64);
         module.EmitCapability(spv::CapabilityPhysicalStorageBufferAddresses);

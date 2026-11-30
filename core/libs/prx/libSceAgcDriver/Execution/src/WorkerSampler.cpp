@@ -540,8 +540,9 @@ void SampleCurrentThread(const char* name) {
     }
 }
 
-void StartWorkerSampler() {
-    SampleCurrentThread("queue 0");
+void StartWorkerSampler(std::uint32_t queue) {
+    const std::string name = "queue " + std::to_string(queue);
+    SampleCurrentThread(name.c_str());
 }
 
 void StopWorkerSampler() {
