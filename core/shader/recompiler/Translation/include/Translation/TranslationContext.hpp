@@ -18,7 +18,8 @@ public:
     void TranslateEmbeddedFetch(const RdnaInstruction& instruction, std::uint32_t attribute, std::uint32_t components);
     void TranslateInstruction(const RdnaInstruction& instruction);
     void SetBufferLdsSize(std::uint32_t bytes) { bufferLdsBytes = bytes; }
-    void SetPixelInput(const ShaderPixelInputInfo* info, bool barycentricEnabled) { pixelInput = info; fragmentShaderBarycentricEnabled = barycentricEnabled; }
+    void SetPixelInput(const ShaderPixelInputInfo* info, bool barycentricEnabled, bool hostInterpolation = false) { pixelInput = info; fragmentShaderBarycentricEnabled = barycentricEnabled; hostInterpolationOnly = hostInterpolation; }
+    void SetRelaxedFloat(bool enabled) { relaxedFloat = enabled; }
     void SetFloatMode(const std::optional<ShaderFloatMode>& mode) {
         declaredFloatMode = mode;
         floatMode = mode;

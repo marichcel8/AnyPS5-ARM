@@ -1462,7 +1462,7 @@ public:
         if (!_available || end <= begin || !_trapping.load(std::memory_order_acquire)) return;
         std::vector<std::pair<std::uintptr_t, std::uintptr_t>> runs;
         {
-            const Lock lock(_lock);
+            const Lock lock(_lock, SiteProtection);
             forEachPage(pageStart(begin), pageEnd(end), [&](std::uintptr_t page, std::uint8_t& state) {
                 if ((state & ReadTrapped) == 0) return;
                 if (!runs.empty() && runs.back().second == page) runs.back().second = page + _page;
@@ -1839,7 +1839,7 @@ private:
         for (;;) {
             std::pair<std::uintptr_t, std::uintptr_t> deferred;
             {
-                const Lock lock(_lock);
+                const Lock lock(_lock, SiteProtection);
                 const auto found = std::find_if(_deferred.begin(), _deferred.end(), [&](const Resolving& entry) { return pthread_equal(entry.owner, self); });
                 if (found == _deferred.end()) break;
                 deferred = {found->begin, found->end};
@@ -1856,7 +1856,7 @@ private:
             taken.push_back(deferred);
             resolver(deferred.first, deferred.second);
         }
-        const Lock lock(_lock);
+        const Lock lock(_lock, SiteProtection);
         for (const auto& [first, last] : taken) {
             const auto found = std::find_if(_resolving.begin(), _resolving.end(), [&](const Resolving& entry) { return entry.begin == first && entry.end == last && pthread_equal(entry.owner, self); });
             if (found != _resolving.end()) _resolving.erase(found);
