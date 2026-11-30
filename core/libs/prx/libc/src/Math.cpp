@@ -172,6 +172,7 @@
  * ====================================================
  */
 #include "prx/libc/include/Api.hpp"
+#include "prx/libc/include/X87Extended.hpp"
 #include <mutex>
 #include <array>
 #include <bit>
@@ -343,7 +344,9 @@ float AtanhfLog1p(float x) {
     return kFloat * Ln2High - ((halfSquare - (s * (halfSquare + r) + (kFloat * Ln2Low + c))) - f);
 }
 
+#if defined(__x86_64__)
 static_assert(std::numeric_limits<long double>::digits == 64, "guest long double is the x87 80-bit format");
+#endif
 
 struct ExtendedParts {
     std::uint64_t mantissa;
@@ -368,8 +371,8 @@ TValue Hypot3(TValue x, TValue y, TValue z, THypot hypot) {
 }
 
 ExtendedParts SplitExtended(long double value) {
-    unsigned char bytes[sizeof(long double)];
-    std::memcpy(bytes, &value, sizeof(value));
+    unsigned char bytes[16] = {};
+    X87Extended::Store(bytes, value);
     ExtendedParts parts;
     std::memcpy(&parts.mantissa, bytes, sizeof(parts.mantissa));
     std::memcpy(&parts.signExponent, bytes + sizeof(parts.mantissa), sizeof(parts.signExponent));
@@ -386,11 +389,10 @@ long double JoinExtended(std::uint64_t mantissa, std::uint16_t signExponent) {
 }
 
 long double ClearLowMantissaWord(long double value) {
-    unsigned char bytes[sizeof(long double)];
-    std::memcpy(bytes, &value, sizeof(value));
+    unsigned char bytes[16] = {};
+    X87Extended::Store(bytes, value);
     std::memset(bytes, 0, sizeof(std::uint32_t));
-    std::memcpy(&value, bytes, sizeof(value));
-    return value;
+    return X87Extended::Load(bytes);
 }
 
 long double SumAtCallerPrecision(long double high, long double low) {
@@ -420,6 +422,7 @@ long double AsinDenominator(long double t) {
     const auto& q = AsinDenominatorCoefficients;
     return 1.0L + t * (q[0] + t * (q[1] + t * (q[2] + t * (q[3] + t * q[4]))));
 }
+
 
 template<typename T>
 bool NanWithoutException(T value) {
@@ -6066,14 +6069,20 @@ int APS5_VABI isinf_nid_postfix(double x) { return __isinf_nid_postfix(x); }
 int APS5_VABI __fpclassifyf_nid_postfix(float x) { return _FDtest_nid_postfix(&x); }
 int APS5_VABI __signbitf_nid_postfix(float x) { return std::signbit(x) ? 0x8000 : 0; }
 int APS5_VABI __signbitl_nid_postfix(long double x) {
+#if defined(__x86_64__)
     static_assert(sizeof(long double) == 16, "guest long double requires x87 extended precision storage");
+#endif
     return std::signbit(x) ? 0x8000 : 0;
 }
 
 int APS5_VABI __isfinitel_nid_postfix(long double x) {
+#if defined(__x86_64__)
     static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64 && std::numeric_limits<long double>::max_exponent == 16384 && std::endian::native == std::endian::little, "guest long double requires little-endian x87 extended precision storage");
+#endif
+    unsigned char bytes[16] = {};
+    X87Extended::Store(bytes, x);
     std::uint16_t exponent;
-    std::memcpy(&exponent, reinterpret_cast<const std::uint8_t*>(&x) + 8, sizeof(exponent));
+    std::memcpy(&exponent, bytes + 8, sizeof(exponent));
     return (exponent & 0x7fffu) != 0x7fffu;
 }
 
@@ -6234,6 +6243,7 @@ int APS5_VABI feupdateenv_nid_postfix(const GuestFloatingPointEnvironment* envir
     GuestCpu::SetMxcsr(GuestCpu::Mxcsr() | pending);
     GuestCpu::X87Wait();
     return 0;
+#endif
 }
 
 int APS5_VABI fegetenv_nid_postfix(GuestFloatingPointEnvironment* environment) {
