@@ -41,6 +41,13 @@ int __isoc99_vfscanf(std::FILE*, const char*, std::va_list);
 
 namespace {
 
+constexpr int guestEinval = 22;
+constexpr int guestErange = 34;
+
+void ReportConstraint(const char* message) {
+    SonyInvokeConstraintHandler(message, nullptr, guestEinval);
+}
+
 #if !APS5_SYSV_GUEST_ARGS
 bool RequiresGuestFormatting(const char* format) {
     if (format == nullptr) return false;
@@ -140,7 +147,8 @@ bool HasNarrowScan(const char* format, const char* conversions) {
 bool HasNarrowCharacterScan(const char* format) {
     return HasNarrowScan(format, "c");
 }
-#else
+#endif
+#if defined(_WIN32) || APS5_SYSV_GUEST_ARGS
 bool ScansInProcess(const char* format) {
     return HasGuestWideScan(format) || HasNarrowScan(format, "cxXipaAeEfFgG");
 }
