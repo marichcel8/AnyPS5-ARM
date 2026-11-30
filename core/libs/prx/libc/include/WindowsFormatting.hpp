@@ -6,6 +6,7 @@
 #include "prx/libc/include/ExtendedPrecisionParts.hpp"
 #endif
 #include "prx/libc/include/GuestLongDouble.hpp"
+#include "prx/libc/include/X87Extended.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
