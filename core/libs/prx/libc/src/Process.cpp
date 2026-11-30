@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <cerrno>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
