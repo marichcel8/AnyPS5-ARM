@@ -646,6 +646,14 @@ int ReplaceSharedMemoryDescriptorInternal(int source, int destination) {
     return result;
 }
 #elif !defined(__APPLE__)
+int OpenHostNamedObject(const std::string& hostName, int flags, int mode) {
+    return ::shm_open(hostName.c_str(), flags, mode);
+}
+
+int UnlinkHostNamedObject(const std::string& hostName) {
+    return ::shm_unlink(hostName.c_str());
+}
+
 int OpenNamedFile(const char* path, int flags, int mode) {
     int validationError = 0;
     const auto hostName = NamedHostName(path, validationError);
