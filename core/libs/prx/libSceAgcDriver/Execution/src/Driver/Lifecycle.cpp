@@ -42,6 +42,8 @@
 #endif
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/Driver/DriverMemory.hpp"
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 namespace AgcDriver::DriverDetail {
@@ -67,22 +69,28 @@ void PrintFailure(std::exception_ptr error) {
 #ifdef __APPLE__
 constexpr std::uint64_t DriverMemoryAddress = MacOsDriverMemoryBase;
 constexpr std::size_t DriverMemoryBytes = DriverMemorySpan;
-constexpr std::uint64_t FsTableAddress = RetargetPs5DriverMemory(0xfe0040000ull);
 #else
 constexpr std::uint64_t DriverMemoryAddress = 0xfe0000000ull + GuestArena::GuestAddressOffset;
 constexpr std::size_t DriverMemoryBytes = 2u << 20u;
-constexpr std::uint64_t FsTableAddress = DriverMemoryAddress + 0x40000ull;
 #endif
+constexpr std::uint64_t FsTableOffset = 0x40000ull;
 constexpr std::uint64_t FsTableSlotBytes = 16u;
 constexpr std::uint64_t FsTableSlots = 6u;
 constexpr std::uint64_t FsRoutineRecords = 8u;
 constexpr std::uint64_t FsRoutineRecordBytes = 16u;
 constexpr std::uint64_t FsRoutineTableBytes = FsRoutineRecords * FsRoutineRecordBytes;
-constexpr std::uint64_t FsRoutineTableAddress = FsTableAddress + FsTableSlots * FsTableSlotBytes;
-constexpr std::uint64_t FsRoutineAddress = FsRoutineTableAddress + FsRoutineTableBytes;
+constexpr std::uint64_t FsRoutineTableOffset = FsTableOffset + FsTableSlots * FsTableSlotBytes;
+constexpr std::uint64_t FsRoutineOffset = FsRoutineTableOffset + FsRoutineTableBytes;
 constexpr std::uint32_t ScalarSetpcB64LinkS14 = 0xbe80200eu;
 constexpr std::uint32_t ScalarEndProgram = 0xbf810000u;
 constexpr std::uint64_t FsTableDword3 = 0x5204u;
+
+// Where the driver memory ended up. macOS cannot always map the fixed address (a host mapping can
+// hold it), so the table then lives wherever the system put it and calls through the fixed
+// address stay unlinked.
+std::uint64_t driverMemoryBase = DriverMemoryAddress;
+
+std::uint64_t FsTableAddress() { return driverMemoryBase + FsTableOffset; }
 
 void MapDriverMemory() {
     void* mapped;
@@ -90,24 +98,34 @@ void MapDriverMemory() {
     mapped = reinterpret_cast<void*>(DriverMemoryAddress);
     GuestArena::GuestArenaCommit_nid_postfix(mapped, DriverMemoryBytes, PAGE_READWRITE, DriverMemoryBytes);
 #elif defined(__APPLE__)
-    mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mapped == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map the AGC driver memory");
-    if (reinterpret_cast<std::uint64_t>(mapped) != DriverMemoryAddress) munmap(mapped, DriverMemoryBytes);
+    mach_vm_address_t address = DriverMemoryAddress;
+    if (const auto result = mach_vm_allocate(mach_task_self(), &address, DriverMemoryBytes, VM_FLAGS_FIXED); result != KERN_SUCCESS) {
+        std::fprintf(stderr, "[gpu] the AGC driver memory cannot be mapped at 0x%llx (mach_vm_allocate %d); FS table calls stay unlinked\n", static_cast<unsigned long long>(DriverMemoryAddress), result);
+        address = 0;
+        if (const auto fallback = mach_vm_allocate(mach_task_self(), &address, DriverMemoryBytes, VM_FLAGS_ANYWHERE); fallback != KERN_SUCCESS)
+            throw std::runtime_error("map the AGC driver memory: mach_vm_allocate failed with " + std::to_string(fallback));
+    }
+    mapped = reinterpret_cast<void*>(address);
+    driverMemoryBase = address;
 #else
     mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (mapped == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map the AGC driver memory");
 #endif
+#ifndef __APPLE__
     if (reinterpret_cast<std::uint64_t>(mapped) != DriverMemoryAddress) throw std::runtime_error("the AGC driver memory was not mapped at its fixed address");
-    auto* routineTable = reinterpret_cast<std::uint64_t*>(FsRoutineTableAddress);
+#endif
+    const auto fsRoutineTableAddress = driverMemoryBase + FsRoutineTableOffset;
+    const auto fsRoutineAddress = driverMemoryBase + FsRoutineOffset;
+    auto* routineTable = reinterpret_cast<std::uint64_t*>(fsRoutineTableAddress);
     for (std::uint64_t record = 0; record < FsRoutineRecords; ++record) {
-        routineTable[record * 2u] = FsRoutineAddress;
+        routineTable[record * 2u] = fsRoutineAddress;
         routineTable[record * 2u + 1u] = 0u;
     }
-    auto* routine = reinterpret_cast<std::uint32_t*>(FsRoutineAddress);
+    auto* routine = reinterpret_cast<std::uint32_t*>(fsRoutineAddress);
     routine[0] = ScalarSetpcB64LinkS14;
     routine[1] = ScalarEndProgram;
-    auto* slot = reinterpret_cast<std::uint64_t*>(FsTableAddress);
-    slot[0] = (FsRoutineTableAddress & 0xffffffffffffull) | 16ull << 48u;
+    auto* slot = reinterpret_cast<std::uint64_t*>(FsTableAddress());
+    slot[0] = (fsRoutineTableAddress & 0xffffffffffffull) | 16ull << 48u;
     slot[1] = FsTableDword3 << 32u | FsRoutineRecords;
 #ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapped, DriverMemoryBytes);
@@ -516,5 +534,5 @@ std::unique_lock<std::mutex> HoldAsyncLog() {
 
 extern "C" void* AgcDriverStaticTable_nid_postfix() {
     static_cast<void>(AgcDriver::DriverDetail::Driver::Get());
-    return reinterpret_cast<void*>(AgcDriver::DriverDetail::FsTableAddress);
+    return reinterpret_cast<void*>(AgcDriver::DriverDetail::FsTableAddress());
 }
