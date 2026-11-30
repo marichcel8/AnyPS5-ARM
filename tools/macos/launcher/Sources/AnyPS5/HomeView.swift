@@ -9,7 +9,7 @@ struct Backdrop: View {
 
     var body: some View {
         let preferences = model.preferences
-        let paused = model.running != nil || !model.active || preferences.reducedMotion || model.powerDimmed
+        let paused = model.running != nil || model.emulator != nil || model.retroPlay != nil || !model.active || preferences.reducedMotion || model.powerDimmed
         ZStack {
             if let design = model.activeDesign, let file = model.themes.file(design.background, of: design) {
                 if design.backgroundIsVideo {
@@ -148,33 +148,88 @@ struct LightStreak: View {
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scale) private var scale
+    @Environment(\.stillBackground) private var stillBackground
+    /// When the start animation (StartupIntro) began; nil when it is not playing.
+    @State private var introStart: Date?
 
     var body: some View {
+        TimelineView(.animation(paused: introStart == nil)) { context in
+            home(intro: StartupIntro.progress(since: introStart, now: context.date))
+        }
+        // On the next turn of the main queue: the profile picker at launch opens on it first.
+        .onAppear { DispatchQueue.main.async { startIntro() } }
+        .onChange(of: model.overlay == nil) { _, _ in startIntro() }
+        .task(id: introStart) {
+            guard introStart != nil else { return }
+            try? await Task.sleep(for: .seconds(StartupIntro.duration))
+            finishIntro()
+        }
+    }
+
+    /// The animation is over, or a key, a button or a click finished it at once.
+    private func finishIntro() {
+        model.onInput = nil
+        introStart = nil
+    }
+
+    private func startIntro() {
+        let reduceMotion = model.preferences.reducedMotion || model.powerDimmed || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        switch StartupIntro.decide(enabled: StartupIntro.enabled, played: StartupIntro.played, offscreen: stillBackground != nil, covered: model.overlay != nil,
+                                   gameBusy: model.starting != nil || model.playingGame != nil || model.fontWait != nil, reduceMotion: reduceMotion) {
+        case .none, .wait: return
+        case .skip: StartupIntro.played = true
+        case .play:
+            StartupIntro.played = true
+            introStart = Date()
+            // A key, a button or a click finishes it at once.
+            model.onInput = { finishIntro() }
+        }
+    }
+
+    private func home(intro: Double) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             TopBar()
+                .introReveal(intro, span: StartupIntro.topBar, slide: -0.4)
                 .padding(.horizontal, 64 * scale)
                 .padding(.top, 34 * scale)
             if model.games.isEmpty {
                 EmptyLibrary()
             } else {
-                TileRow()
+                TileRow(intro: intro)
                     .padding(.top, 34 * scale)
+                // A console's folder: its games in a row under Home's (RetroHomeFolders.swift).
+                if model.homeFolderPlatform != nil {
+                    TileRow(folderContents: true, intro: intro)
+                        .padding(.top, 24 * scale)
+                        .transition(.opacity.combined(with: .offset(y: -10 * scale)))
+                }
                 Spacer(minLength: 0)
-                if let game = model.selectedGame {
+                if let game = model.homePreviewGame {
                     HeroInfo(game: game)
+                        .introReveal(intro, span: StartupIntro.hero, slide: 0.06)
                         .id(game.id)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 14 * scale)), removal: .opacity))
                         .padding(.horizontal, 72 * scale)
                 }
                 HStack {
                     Spacer()
-                    HintBar()
+                    // A folder has no settings of its own: no △ for them on it.
+                    HintBar(options: model.selectedHomeFolder == nil)
+                        .introReveal(intro, span: StartupIntro.hints)
                 }
                 .padding(.horizontal, 64 * scale)
                 .padding(.vertical, 28 * scale)
             }
         }
-        .animation(Motion.layout, value: model.selectedGame?.id)
+        .animation(Motion.layout, value: model.homePreviewGame?.id)
+        .animation(Motion.layout, value: model.homeFolderPlatform)
+        // The start animation's curtain, over the whole home screen.
+        .overlay { if intro < 1 { IntroCurtain(progress: intro, deep: Color(rgb: (model.activeDesign?.palette ?? model.lookStyle.palette).0)) } }
+        // Over the tiles and the game's words, under the top bar's own picture.
+        .overlayPreferenceValue(ProfileSwitcherAnchor.self) { anchor in
+            ProfileSwitcherLayer(anchor: anchor)
+        }
+        .animation(Motion.focus, value: model.profileSwitcherShown)
     }
 }
 
@@ -225,6 +280,14 @@ struct TopBar: View {
                 Text(name).font(.display(16 * scale, .medium)).foregroundStyle(.white.opacity(0.9)).legible(12)
                 if let level = model.myLevel { LevelBadgeView(badge: level.badge, size: 30 * scale) }
             }
+            // The pointer over it, a click, or the keys' focus: the other profiles in a list under it.
+            .contentShape(Rectangle())
+            .focusRing(model.switcherFocus == 0 && model.overlay == nil, radius: 20 * scale)
+            .onHover { model.hoverProfileSwitcher("picture", $0) }
+            .onTapGesture { model.toggleProfileSwitcher() }
+            .anchorPreference(key: ProfileSwitcherAnchor.self, value: .bounds) { $0 }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(TH.text(.switchProfile))
             Clock().legible(12)
         }
         .glassGroup(look, spacing: 10 * scale)
@@ -340,54 +403,108 @@ private struct NoticeCapsule: ViewModifier {
 }
 
 /// The row of game tiles: the selected one is larger, sits at the row's start and carries the
-/// game's name beside it, as on the console.
+/// game's name beside it, under the next tiles and with the state as a small icon, as on the
+/// console. The tiles are top-aligned and the next ones follow right after the selected one. The
+/// previous game stays visible on the left, cut by the edge (TilePeek), as on Windows and Linux.
+/// With Settings › Emulators › Show as folders, a console's games are one folder tile in it, and
+/// `folderContents` is the row of that folder's games under it: a preview of small tiles until
+/// Down goes into it.
 struct TileRow: View {
+    var folderContents = false
+    /// The start animation's progress (StartupIntro): each tile pops in on its turn.
+    var intro: Double = 1
     @EnvironmentObject private var model: AppModel
     @Environment(\.scale) private var scale
 
     var body: some View {
-        let small = 118 * scale
-        let large = 176 * scale
+        let rowFocused = folderContents == (model.activeHomeRetroFolder != nil)
+        let preview = folderContents && !rowFocused
+        let small = (folderContents ? 112 : 118) * scale
+        let large = (folderContents ? 148 : 176) * scale
         let gap = 16 * scale
         let label = 300 * scale
         let leading = 64 * scale
+        let tiles = folderContents ? model.homeFolderTiles : model.homeTiles
+        let at = preview ? 0 : model.homeTileIndex(tiles, folderContents: folderContents)
+        // From the second game on the row moves right, so the previous tile (a little dimmer, at
+        // TilePeek.opacity) stays in view.
+        let peek = !preview && at > 0 ? TilePeek.shift * scale : 0
         GeometryReader { _ in
             ZStack(alignment: .topLeading) {
-                ForEach(Array(model.games.enumerated()), id: \.element.id) { index, game in
-                    let selected = index == model.selected
-                    let offset = index - model.selected
-                    let x: CGFloat = offset < 0
-                        ? leading + CGFloat(offset) * (small + gap)
-                        : offset == 0 ? leading : leading + large + gap + label + CGFloat(offset - 1) * (small + gap)
-                    GameTile(game: game, size: selected ? large : small, focused: selected && model.focus == .tiles && model.overlay == nil)
-                        .offset(x: x, y: selected ? 0 : (large - small) * 0.18)
-                        .opacity(offset < 0 ? 0.0 : 1)
-                        .hoverTick("tile-\(game.id)")
-                        .onTapGesture(count: 2) { model.selected = index; model.primaryAction(game) }
-                        .onTapGesture {
-                            if model.selected != index { Sounds.shared.play(.move) }
-                            model.selected = index
-                            model.focus = .tiles
-                            model.measureSelected()
+                ForEach(Array(tiles.enumerated()), id: \.element.id) { index, tile in
+                    let game = model.games[tile.gameIndex]
+                    let selected = index == at
+                    let offset = index - at
+                    let x = TileRow.x(index: index, offset: offset, preview: preview, leading: leading + peek, small: small, large: large, gap: gap)
+                    let size = selected && !preview ? large : small
+                    let focused = selected && rowFocused && model.focus == .tiles && model.overlay == nil
+                    Group {
+                        if let console = tile.folder {
+                            RetroFolderTile(console: console, size: size, focused: focused)
+                                // The pointer over a folder shows its games, as on Windows and Linux.
+                                .onHover { inside in
+                                    if inside, !selected, offset >= 0, model.overlay == nil { model.selectHomeTile(index, folderContents: folderContents) }
+                                }
+                                .onTapGesture {
+                                    model.selectHomeTile(index, folderContents: folderContents)
+                                    model.openSelectedHomeFolder()
+                                }
+                        } else {
+                            GameTile(game: game, size: size, focused: focused)
+                                .onTapGesture(count: 2) {
+                                    model.selectHomeTile(index, folderContents: folderContents)
+                                    model.primaryAction(game)
+                                }
+                                .onTapGesture { model.selectHomeTile(index, folderContents: folderContents) }
                         }
-                    if selected {
-                        VStack(alignment: .leading, spacing: 6 * scale) {
-                            Text(game.name)
-                                .font(.display(22 * scale, .semibold))
+                    }
+                    .introReveal(intro, span: StartupIntro.tile(index), slide: 0.12, scaleFrom: 0.82)
+                    .offset(x: x, y: 0)
+                    .opacity(preview ? 1 : TileRow.opacity(offset: offset))
+                    .hoverTick("tile-\(tile.id)")
+                    if selected && !preview {
+                        HStack(spacing: 8 * scale) {
+                            Text(tile.folder.map { TRetro.format(.retroGames, $0.label) } ?? game.name)
+                                .font(.display(18 * scale, .medium))
                                 .foregroundStyle(.white)
-                                .lineLimit(2)
-                            StateLabel(state: model.state(of: game), game: game)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            // The state is only an icon here (the hero says it in words). A plain
+                            // locked game shows none, its tile carries the padlock already.
+                            if tile.folder == nil { StateLabel(state: model.state(of: game), game: game, iconOnly: true) }
                         }
-                        .legible(16)
-                        .frame(width: label - gap, alignment: .leading)
-                        .offset(x: leading + large + gap * 1.4, y: large * 0.32)
+                        .legible(12)
+                        // Where the next tile starts, and the name's bottom edge on the selected
+                        // tile's, whatever the text's height and the row's tile size.
+                        .frame(width: label, height: large, alignment: .bottomLeading)
+                        .offset(x: TileRow.labelStart(leading: leading + peek, large: large, gap: gap), y: 0)
                         .transition(.opacity)
                     }
                 }
             }
             .animation(Motion.layout, value: model.selected)
+            .animation(Motion.layout, value: model.homeRetroFolder)
         }
         .frame(height: large + 10 * scale)
+    }
+
+    /// Where a tile starts along the row: the selected one at `leading`, the next ones right
+    /// after it, the earlier ones to its left (the one right before it peeks in from the edge).
+    static func x(index: Int, offset: Int, preview: Bool, leading: CGFloat, small: CGFloat, large: CGFloat, gap: CGFloat) -> CGFloat {
+        if preview { return leading + CGFloat(index) * (small + gap) }
+        if offset < 0 { return leading + CGFloat(offset) * (small + gap) }
+        if offset == 0 { return leading }
+        return leading + large + gap + CGFloat(offset - 1) * (small + gap)
+    }
+
+    /// Where the selected game's name starts: where the next tile starts.
+    static func labelStart(leading: CGFloat, large: CGFloat, gap: CGFloat) -> CGFloat {
+        leading + large + gap
+    }
+
+    /// The game right before the selected one stays in view, a little dimmer, the ones before it fade out.
+    static func opacity(offset: Int) -> Double {
+        offset == -1 ? TilePeek.opacity : offset < 0 ? 0 : 1
     }
 }
 
@@ -407,7 +524,8 @@ struct GameTile: View {
             if let icon = game.icon {
                 ArtworkImage(url: icon, maxPixels: 400)
             } else {
-                Image(systemName: "gamecontroller.fill").font(.system(size: size * 0.32)).foregroundStyle(.white.opacity(0.5))
+                // A disc without art: a disc, not a controller.
+                Image(systemName: game.retro == nil ? "gamecontroller.fill" : "opticaldisc").font(.system(size: size * 0.32)).foregroundStyle(.white.opacity(0.5))
             }
             overlay(for: state)
             if look.glass {
@@ -420,7 +538,7 @@ struct GameTile: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .shadow(color: look.glass ? Ice.scrim.opacity(0.7) : .black.opacity(0.45), radius: focused ? 22 * scale : 10 * scale, y: 8 * scale)
-        .focusRing(focused, radius: radius)
+        .focusRing(focused, radius: radius, animated: model.homeTileGlints(focused))
         .animation(Motion.focus, value: focused)
         .animation(Motion.layout, value: size)
     }
@@ -435,6 +553,18 @@ struct GameTile: View {
                     .foregroundStyle(.white)
                     .padding(size * 0.08)
                     .background(Circle().fill(Color.black.opacity(0.55)).padding(size * 0.035))
+                    .accessibilityLabel(T.text(state == .unreadable ? .unreadableDump : (state == .locked ? .locked : .failed)))
+            }
+        case .needsEmulator:
+            // Emulator required: dimmed, with the settings mark its button opens.
+            ZStack(alignment: .bottomTrailing) {
+                Color.black.opacity(0.42)
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: size * 0.13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(size * 0.08)
+                    .background(Circle().fill(Color.black.opacity(0.55)).padding(size * 0.035))
+                    .accessibilityLabel(TRetro.text(.retroEmulatorNeeded))
             }
         case .installing(let step, let fraction):
             VStack {
@@ -445,7 +575,7 @@ struct GameTile: View {
             .background(Color.black.opacity(0.3))
         case .queued:
             ZStack { Color.black.opacity(0.42); Image(systemName: "clock").font(.system(size: size * 0.18)).foregroundStyle(.white.opacity(0.85)) }
-        case .starting:
+        case .starting, .stopping:
             ZStack { Color.black.opacity(0.42); ProgressView().controlSize(.small).tint(.white) }
         case .running:
             ZStack(alignment: .topTrailing) {
@@ -462,6 +592,9 @@ struct StateLabel: View {
     let state: GameState
     /// The game it is about, for what the background preparation adds.
     var game: Game? = nil
+    /// Only the state's icon, no words (the tile row). A plain locked game shows none there, its
+    /// tile carries the padlock already. The words stay the icon's accessibility label.
+    var iconOnly = false
     @EnvironmentObject private var model: AppModel
     @Environment(\.scale) private var scale
 
@@ -471,7 +604,11 @@ struct StateLabel: View {
             case .locked where model.prepare.pending.contains(game?.id ?? ""): return ("clock", TPrep.text(.waitingToPrepare), .white.opacity(0.75))
             case .locked: return ("lock.fill", T.text(.locked), .white.opacity(0.75))
             case .unreadable: return ("xmark.octagon.fill", T.text(.unreadableDump), Color(red: 1, green: 0.6, blue: 0.55))
+            case .needsEmulator: return ("gearshape.fill", TRetro.text(.retroEmulatorNeeded), .white.opacity(0.75))
             case .queued: return ("clock", T.text(.queued), .white.opacity(0.75))
+            case .installing where game.flatMap(model.unlockControl) == .cancelling: return ("xmark.circle", TUnlock.text(.unlockCancelling), .white.opacity(0.75))
+            case .installing where game.flatMap(model.unlockControl) == .paused: return ("pause.circle.fill", TUnlock.text(.unlockPausedState), .white.opacity(0.75))
+            case .installing where game.flatMap(model.unlockControl) == .waiting: return ("clock", T.text(.queued), .white.opacity(0.75))
             case .installing where game.map(model.isPreparing) == true:
                 return model.prepare.paused ? ("pause.circle.fill", TPrep.text(.preparingPaused), .white.opacity(0.75)) : ("arrow.down.circle.fill", TPrep.text(.preparing), model.accent)
             case .installing(let step, _): return ("arrow.down.circle.fill", step.title, model.accent)
@@ -479,12 +616,30 @@ struct StateLabel: View {
             case .installed(let outdated): return (outdated ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill", outdated ? T.text(.updateAvailable) : T.text(.ready), outdated ? Color(red: 1, green: 0.82, blue: 0.4) : .white.opacity(0.75))
             case .starting: return ("hourglass", T.text(.starting), model.accent)
             case .running: return ("play.circle.fill", T.text(.running), model.accent)
+            case .stopping: return ("stop.circle", TH.text(.gameStoppingState), Color(red: 1, green: 0.6, blue: 0.55))
             }
         }()
-        Label(text, systemImage: symbol)
-            .font(.display(14 * scale, .medium))
-            .foregroundStyle(tint)
-            .lineLimit(2)
+        if iconOnly {
+            // The words stay reachable: a screen reader reads them and the pointer gets them as a hint.
+            if !StateLabel.iconOnlyHidden(state, waitingToPrepare: model.prepare.pending.contains(game?.id ?? "")) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18 * scale, weight: .medium))
+                    .foregroundStyle(tint)
+                    .accessibilityLabel(text)
+                    .help(text)
+            }
+        } else {
+            Label(text, systemImage: symbol)
+                .font(.display(14 * scale, .medium))
+                .foregroundStyle(tint)
+                .lineLimit(2)
+        }
+    }
+
+    /// The tile row shows no icon for a plain locked game: its tile carries the padlock already.
+    static func iconOnlyHidden(_ state: GameState, waitingToPrepare: Bool) -> Bool {
+        if case .locked = state { return !waitingToPrepare }
+        return false
     }
 }
 
@@ -509,13 +664,25 @@ struct HeroInfo: View {
             HStack(spacing: 16 * scale) {
                 let family = model.familyPrimary(game, state)
                 let preparing = model.isPreparing(game)
-                ConsoleButton(title: family?.title ?? (preparing ? TPrep.text(.playWhenReady) : primaryTitle(state)), symbol: family?.symbol ?? (preparing ? "play.fill" : primarySymbol(state)), focused: model.focus == .actions(0) && model.overlay == nil, prominent: true, minWidth: 210, lens: ("action-0", lens)) {
+                let control = model.unlockControl(game)
+                ConsoleButton(title: family?.title ?? (preparing ? TPrep.text(.playWhenReady) : control.map(unlockTitle) ?? primaryTitle(state)), symbol: family?.symbol ?? (preparing ? "play.fill" : control.map(unlockSymbol) ?? primarySymbol(state)), focused: model.focus == .actions(0) && model.overlay == nil, prominent: true, minWidth: 210, lens: ("action-0", lens)) {
                     model.focus = .actions(0)
                     model.primaryAction(game)
                 }
+                // Being cancelled: greyed until the work has ended, a second press does nothing.
+                .opacity(control == .cancelling ? 0.55 : 1)
+                // Stops the unlock for good (it asks first); Pause is the main button.
+                if model.showsCancelUnlock(game) {
+                    ConsoleButton(title: "", symbol: "xmark", focused: model.focus == .actions(model.cancelAction) && model.overlay == nil, lens: ("action-cancel", lens)) {
+                        model.focus = .actions(model.cancelAction)
+                        model.askCancelUnlock(game)
+                    }
+                    .help(TUnlock.text(.cancelUnlock))
+                    .accessibilityLabel(TUnlock.text(.cancelUnlock))
+                }
                 if let set = model.trophies[game.id] {
-                    ConsoleButton(title: "\(set.unlockedCount)/\(set.trophies.count)", symbol: "trophy.fill", focused: model.focus == .actions(1) && model.overlay == nil, lens: ("action-1", lens)) {
-                        model.focus = .actions(1)
+                    ConsoleButton(title: "\(set.unlockedCount)/\(set.trophies.count)", symbol: "trophy.fill", focused: model.focus == .actions(model.trophiesAction) && model.overlay == nil, lens: ("action-1", lens)) {
+                        model.focus = .actions(model.trophiesAction)
                         model.open(.trophies)
                     }
                 }
@@ -527,12 +694,12 @@ struct HeroInfo: View {
                 if case .installing(let step, let fraction) = state {
                     VStack(alignment: .leading, spacing: 8 * scale) {
                         HStack {
-                            Text(model.isPreparing(game) ? (model.prepare.paused ? TPrep.text(.preparingPaused) : TPrep.format(.preparingStep, step.title)) : step.title).font(.display(15 * scale, .medium))
+                            Text(model.isPreparing(game) ? (model.prepare.paused ? TPrep.text(.preparingPaused) : TPrep.format(.preparingStep, step.title)) : unlockStepLine(model.unlockControl(game)) ?? step.title).font(.display(15 * scale, .medium))
                             Spacer()
                             Text("\(Int(step.overall(fraction) * 100))%").font(.display(15 * scale, .semibold)).monospacedDigit()
                         }
                         .foregroundStyle(.white.opacity(0.85))
-                        if step == .relink && fraction == 0 {
+                        if step == .relink && fraction == 0 && model.unlockControl(game).map({ $0 == .running }) ?? true {
                             IndeterminateLine(color: model.accent)
                         } else {
                             ProgressLine(fraction: step.overall(fraction), color: model.accent)
@@ -571,46 +738,83 @@ struct HeroInfo: View {
                 InfoCard(title: T.text(.titleID), symbol: "number") {
                     Text(game.titleID).font(.display(17 * scale, .semibold)).foregroundStyle(.white)
                 }
-                InfoCard(title: T.text(.version), symbol: "tag") {
-                    VStack(alignment: .leading, spacing: 1 * scale) {
-                        Text(game.update?.version ?? game.version).font(.display(17 * scale, .semibold)).foregroundStyle(.white)
-                        // The update dumped beside it, else the engine that unlocked it.
-                        if let update = game.update {
-                            let applied = model.installedRecords[game.id]?.update == update.version
-                            Text(TAddons.format(applied ? .updateApplied : .updateToApply, update.shortVersion))
-                                .font(.display(12 * scale, .medium)).foregroundStyle(applied ? .white.opacity(0.5) : model.accent).lineLimit(1).truncationMode(.middle)
-                        } else if let record = model.installedRecords[game.id] {
-                            Text(TE.text(.engineTitle) + " " + Toolkit.shortVersion(record.toolkit))
-                                .font(.display(12 * scale, .medium)).foregroundStyle(.white.opacity(0.5)).lineLimit(1).truncationMode(.middle)
-                        }
-                    }
-                }
-                CommunityCard(game: game)
+                // A disc has no PS5 version, engine or community reports, as on Windows and Linux.
+                if game.retro == nil { versionCard }
+                if game.retro == nil { CommunityCard(game: game) }
                 if !game.addons.isEmpty { AddonsCard(addons: game.addons) }
             }
         }
         .onAppear { model.measureSelected() }
     }
 
+    private var versionCard: some View {
+        InfoCard(title: T.text(.version), symbol: "tag") {
+            VStack(alignment: .leading, spacing: 1 * scale) {
+                Text(game.update?.version ?? game.version).font(.display(17 * scale, .semibold)).foregroundStyle(.white)
+                // The update dumped beside it, else the engine that unlocked it.
+                if let update = game.update {
+                    let applied = model.installedRecords[game.id]?.update == update.version
+                    Text(TAddons.format(applied ? .updateApplied : .updateToApply, update.shortVersion))
+                        .font(.display(12 * scale, .medium)).foregroundStyle(applied ? .white.opacity(0.5) : model.accent).lineLimit(1).truncationMode(.middle)
+                } else if let record = model.installedRecords[game.id] {
+                    Text(TE.text(.engineTitle) + " " + Toolkit.shortVersion(record.toolkit))
+                        .font(.display(12 * scale, .medium)).foregroundStyle(.white.opacity(0.5)).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+    }
+
     private func primaryTitle(_ state: GameState) -> String {
         switch state {
         case .installed: return T.text(.play)
+        case .needsEmulator: return TRetro.text(.retroChooseEmulator)
         case .locked, .unreadable: return T.text(.unlock)
         case .failed: return T.text(.retry)
         case .installing, .queued: return T.text(.cancel)
         case .starting: return T.text(.starting)
         case .running: return T.text(.running)
+        case .stopping: return TH.text(.gameStopping)
+        }
+    }
+
+    /// The main button of an unlock asked for: Pause while it runs (or waits to go on), Resume
+    /// once paused, Cancelling… while it is being stopped.
+    private func unlockTitle(_ control: AppModel.UnlockControl) -> String {
+        switch control {
+        case .running, .waiting: return TUnlock.text(.unlockPause)
+        case .paused: return TUnlock.text(.unlockResume)
+        case .cancelling: return TUnlock.text(.unlockCancelling)
+        }
+    }
+
+    private func unlockSymbol(_ control: AppModel.UnlockControl) -> String {
+        switch control {
+        case .running, .waiting: return "pause.fill"
+        case .paused: return "play.fill"
+        case .cancelling: return "xmark"
+        }
+    }
+
+    /// The line over the bar: Paused, Queued or Cancelling… in place of the step.
+    private func unlockStepLine(_ control: AppModel.UnlockControl?) -> String? {
+        switch control {
+        case .paused: return TUnlock.text(.unlockPausedState)
+        case .waiting: return T.text(.queued)
+        case .cancelling: return TUnlock.text(.unlockCancelling)
+        default: return nil
         }
     }
 
     private func primarySymbol(_ state: GameState) -> String {
         switch state {
         case .installed: return "play.fill"
+        case .needsEmulator: return "gearshape.fill"
         case .locked, .unreadable: return "lock.open.fill"
         case .failed: return "arrow.clockwise"
         case .installing, .queued: return "xmark"
         case .starting: return "hourglass"
         case .running: return "play.circle"
+        case .stopping: return "stop.circle"
         }
     }
 }
@@ -747,7 +951,8 @@ struct LogView: View {
             HStack(spacing: 14 * scale) {
                 Text(T.text(.logTitle) + (model.selectedGame.map { " · " + $0.name } ?? "")).font(.display(30 * scale, .light)).foregroundStyle(.white)
                 Spacer()
-                if let game = model.selectedGame {
+                // A report is about the engine: an emulator's log has none to make.
+                if let game = model.selectedGame, game.retro == nil {
                     ConsoleButton(title: T.text(.makeReport), symbol: "stethoscope", focused: false) { model.makeReport(game) }
                 }
                 ConsoleButton(title: T.text(.close), symbol: "xmark", focused: true) { model.closeOverlay() }
@@ -785,10 +990,20 @@ extension AppModel {
         measureSelected()
     }
 
-    /// Play, the trophies when the game has any, and the settings.
+    /// Play, the small Cancel of an unlock under way, the trophies when the game has any, and the
+    /// settings.
     var actionCount: Int {
-        selectedGame.flatMap { trophies[$0.id] } != nil ? 3 : 2
+        2 + (hasTrophyAction ? 1 : 0) + (cancelShown ? 1 : 0)
     }
+
+    private var hasTrophyAction: Bool { selectedGame.flatMap { trophies[$0.id] } != nil }
+
+    /// The small Cancel button follows the main one: an unlock asked for, under way or paused.
+    var cancelShown: Bool { selectedGame.map(showsCancelUnlock) ?? false }
+
+    /// Which of the buttons under the title is Cancel, and which the trophies.
+    var cancelAction: Int { 1 }
+    var trophiesAction: Int { cancelShown ? 2 : 1 }
 
     func pickFromLibrary() {
         guard games.indices.contains(libraryIndex) else { return }
@@ -800,6 +1015,7 @@ extension AppModel {
 
     /// Home screen and library navigation; panels go through panelCommand.
     func handle(_ command: Command) -> Bool {
+        onInput?()
         // Mirrored screens (Arabic, Urdu): → moves to what is drawn on the right.
         let command = T.language.isRightToLeft ? command.mirrored : command
         if pairing != nil {
@@ -822,6 +1038,9 @@ extension AppModel {
             if command == .back { cancelFontWait() }
             return true
         }
+        // A PS1 game in the emulator host on its own screen, or its menu: the controller is the
+        // game's, PS opens its menu.
+        if retroPlay != nil, overlay == nil || retroMenuShown { return retroCommand(command) }
         if command == .home {
             homeButton(hold: false)
             return true
@@ -838,7 +1057,7 @@ extension AppModel {
             return true
         }
         switch overlay {
-        case .settings, .gameSettings, .confirmUninstall, .updateChoice, .updateRequired, .noSpace:
+        case .settings, .gameSettings, .confirmUninstall, .updateChoice, .updateRequired, .noSpace, .joinBlocked, .joinOrHost:
             return panelCommand(command)
         case .gameFiles:
             if command == .back || command == .options {
@@ -958,8 +1177,10 @@ extension AppModel {
             return controllerTestCommand(command)
         case .browserPlay:
             return browserPlayCommand(command)
-        case .quickMenu, .closeGame, .homeMenu, .profileMenu, .confirmQuit, .launcherReport:
+        case .quickMenu, .closeGame, .homeMenu, .profileMenu, .confirmQuit, .launcherReport, .confirmDeleteGame, .confirmCancelUnlock, .confirmQuitUnlocks:
             return gameMenuCommand(command)
+        case .retroMenu, .retroOverwriteState:
+            return retroCommand(command)
         case .profilePicker:
             return pickerCommand(command)
         case .addProfile:
@@ -973,7 +1194,9 @@ extension AppModel {
             switch command {
             case .up: moveTrophy(-1)
             case .down: moveTrophy(1)
-            case .select: if togetherUser != nil { openLeaderboard(selectedGame) }
+            case .select:
+                // The moment the focused trophy was earned first; without one, the leaderboard.
+                if let shot = focusedTrophyShot { openGallery(shot: shot) } else if togetherUser != nil { openLeaderboard(selectedGame) }
             // △ shows (or hides again) the focused hidden trophy; on any other it closes the list.
             case .options: if !toggleFocusedHiddenTrophy() { closeOverlay() }
             case .back: closeOverlay()
@@ -994,6 +1217,11 @@ extension AppModel {
         case nil:
             break
         }
+        // The list under the profile picture, however it was opened: Back closes it.
+        if command == .back, profileSwitcherShown {
+            closeProfileSwitcher()
+            return true
+        }
         guard let game = selectedGame else {
             if command == .select { pickGamesFolder() }
             return true
@@ -1002,11 +1230,14 @@ extension AppModel {
         if case .notice = focus, !showsUpdateNotice { focus = .top(0) }
         if case .notice(1) = focus, restartAfterGame { focus = .notice(0) }
         switch (focus, command) {
-        case (.tiles, .left): moveSelection(-1)
-        case (.tiles, .right): moveSelection(1)
-        case (.tiles, .down): moveFocus(.actions(0))
-        case (.tiles, .up): moveFocus(.top(1))
-        case (.tiles, .select): primaryAction(game)
+        // With console folders: through the row that has the selection, Down or Select into a
+        // folder's games, Up or Back out of them (RetroHomeFolders.swift).
+        case (.tiles, .left): moveHomeSelection(-1)
+        case (.tiles, .right): moveHomeSelection(1)
+        case (.tiles, .down): if !openSelectedHomeFolder() { moveFocus(.actions(0)) }
+        case (.tiles, .up): if !closeHomeFolder() { moveFocus(.top(1)) }
+        case (.tiles, .back): closeHomeFolder()
+        case (.tiles, .select): if !openSelectedHomeFolder() { primaryAction(game) }
         case (.top(0), .left) where showsUpdateNotice: moveFocus(.notice(restartAfterGame ? 0 : 1))
         case (.top(let index), .left): moveFocus(.top(max(0, index - 1)))
         case (.notice(let index), .left): moveFocus(.notice(max(0, index - 1)))
@@ -1018,6 +1249,9 @@ extension AppModel {
         case (.notice, .select):
             updateLater()
             moveFocus(.top(0))
+        // Past the last button: the profile picture, whose list of profiles opens with the focus.
+        case (.top(5), .right): moveFocus(.switcher(0))
+        case (.switcher(let index), _): switcherCommand(index, command)
         case (.top(let index), .right): moveFocus(.top(min(5, index + 1)))
         case (.top, .down), (.top, .back): moveFocus(.tiles)
         case (.top(3), .select): openMessages()
@@ -1028,9 +1262,10 @@ extension AppModel {
         case (.actions(let index), .right): moveFocus(.actions(min(actionCount - 1, index + 1)))
         case (.actions, .up), (.actions, .back): moveFocus(.tiles)
         case (.actions(0), .select): primaryAction(game)
-        case (.actions(1), .select) where actionCount == 3: open(.trophies)
+        case (.actions(let index), .select) where cancelShown && index == cancelAction: askCancelUnlock(game)
+        case (.actions(let index), .select) where hasTrophyAction && index == trophiesAction: open(.trophies)
         case (.actions, .select): open(.gameSettings)
-        case (_, .options): open(.gameSettings)
+        case (_, .options): if selectedHomeFolder == nil { open(.gameSettings) }
         default: break
         }
         return true
@@ -1060,7 +1295,7 @@ extension AppModel {
                 Sounds.shared.play(.back)
                 withAnimation(Motion.overlay) { galleryViewing = false }
             } else {
-                closeOverlay()
+                leaveGallery()
             }
         case .options:
             // Share (a chat, the user's gallery, Finder) where AnyTogether keeps files; else Finder.
@@ -1091,6 +1326,7 @@ extension AppModel {
             }
         }
         if focus == .actions(1), actionCount < 3 { focus = .actions(0) }
+        if case .actions(let index) = focus, index >= actionCount { focus = .actions(0) }
     }
 
     private func moveFocus(_ next: HomeFocus) {

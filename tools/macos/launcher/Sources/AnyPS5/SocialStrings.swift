@@ -13,14 +13,14 @@ enum TS {
     enum Key: String, CaseIterable {
         // Activity
         case feedTitle = "socialFeedTitle", feedSubtitle = "socialFeedSubtitle", feedRow = "socialFeedRow", feedRowDetail = "socialFeedRowDetail", feedEmpty = "socialFeedEmpty", feedFailed = "socialFeedFailed", feedLoading = "socialFeedLoading", feedMore = "socialFeedMore"
-        case feedTrophy = "socialFeedTrophy", feedTrophies = "socialFeedTrophies", feedPlatinum = "socialFeedPlatinum", feedFirstPlay = "socialFeedFirstPlay", feedLongSession = "socialFeedLongSession", feedFriendship = "socialFeedFriendship", feedOther = "socialFeedOther"
+        case feedTrophy = "socialFeedTrophy", feedTrophies = "socialFeedTrophies", feedPlatinum = "socialFeedPlatinum", feedFirstPlay = "socialFeedFirstPlay", feedLongSession = "socialFeedLongSession", feedFriendship = "socialFeedFriendship", feedOther = "socialFeedOther", feedLevelUp = "socialFeedLevelUp"
         case feedMilestoneTrophies = "socialFeedMilestoneTrophies", feedMilestonePlatinums = "socialFeedMilestonePlatinums", feedMilestoneGames = "socialFeedMilestoneGames", feedMilestoneHours = "socialFeedMilestoneHours"
         case feedAndMore = "socialFeedAndMore", feedRare = "socialFeedRare", hintReact = "socialHintReact", hintProfile = "socialHintProfile"
         case profileActivity = "socialProfileActivity", profileNoActivity = "socialProfileNoActivity"
         // Leaderboards
         case boardTitle = "socialBoardTitle", boardOverall = "socialBoardOverall", boardPoints = "socialBoardPoints", boardTime = "socialBoardTime", boardCompletion = "socialBoardCompletion", scopeFriends = "socialScopeFriends", scopeGlobal = "socialScopeGlobal", boardYourRank = "socialBoardYourRank", boardOf = "socialBoardOf", boardPointsValue = "socialBoardPointsValue"
         case boardEmpty = "socialBoardEmpty", boardFailed = "socialBoardFailed", boardLoading = "socialBoardLoading", boardNoGame = "socialBoardNoGame", boardUnlisted = "socialBoardUnlisted", boardWouldBe = "socialBoardWouldBe", boardNothing = "socialBoardNothing", boardRowDetail = "socialBoardRowDetail", boardGameRowDetail = "socialBoardGameRowDetail"
-        case hintBoard = "socialHintBoard", hintScope = "socialHintScope", boardYou = "socialBoardYou", boardPlayers = "socialBoardPlayers"
+        case hintBoard = "socialHintBoard", hintScope = "socialHintScope", boardYou = "socialBoardYou", boardPlayers = "socialBoardPlayers", boardPlayersOne = "socialBoardPlayersOne"
         // Notifications
         case notifTitle = "socialNotifTitle", notifEmpty = "socialNotifEmpty", notifNothingNew = "socialNotifNothingNew", notifMarkAll = "socialNotifMarkAll", notifMore = "socialNotifMore", notifFailed = "socialNotifFailed", notifLoading = "socialNotifLoading", notifUnread = "socialNotifUnread", notifSignIn = "socialNotifSignIn"
         case notifFriendRequest = "socialNotifFriendRequest", notifFriendAccepted = "socialNotifFriendAccepted", notifMessage = "socialNotifMessage", notifMessages = "socialNotifMessages", notifPartyInvite = "socialNotifPartyInvite", notifGameInvite = "socialNotifGameInvite", notifMissedCall = "socialNotifMissedCall", notifWarning = "socialNotifWarning", notifOther = "socialNotifOther"

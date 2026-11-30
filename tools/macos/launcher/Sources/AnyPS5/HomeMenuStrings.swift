@@ -15,7 +15,12 @@ enum TH {
         case conflictSame = "menuConflictSame", conflictNavigationKey = "menuConflictNavigationKey", conflictNavigationButton = "menuConflictNavigationButton", conflictReservedKey = "menuConflictReservedKey", conflictNeedsModifier = "menuConflictNeedsModifier", refused = "menuRefused", cleared = "menuCleared"
         case resetShortcuts = "shortcutsReset", resetShortcutsDetail = "menuResetShortcutsDetail", shortcutsReset = "shortcutsResetDone", gameButtons = "shortcutsGameButtons", gameButtonsDetail = "shortcutsGameButtonsDetail", gameButtonsNoGame = "menuGameButtonsNoGame"
         case screenshotSaved, screenshotFailed, minutes = "menuMinutes", clipsCost = "menuClipsCost"
+        case gameStopping = "actionStopping", gameStoppingState = "stateStopping", stopGame, stopGameDetail, trophyShot
         case hintChange = "menuHintChange", hintDone = "menuHintDone", hintClear = "menuHintClear"
+        case nowPlaying, nowPlayingIn, nowPlayingPausedIn, nowPlayingPrevious, nowPlayingNext, nowPlayingPlayPause
+        case nowPlayingCard, nowPlayingCardDetail = "nowPlayingCardDetailMac", nowPlayingDenied = "nowPlayingDeniedMac", nowPlayingShare, nowPlayingShareDetail
+        case friendsListening, friendsListeningBy
+        case settingsResetSection, settingsResetSectionDetail, settingsResetSectionDone
     }
 
     static func text(_ key: Key) -> String { T.string(key.rawValue) }

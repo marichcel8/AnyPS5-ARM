@@ -51,6 +51,8 @@ extension AppModel {
         let facts = lastSessions[game.id]
         let settings = launchSettings(for: game)
         let unlockedWith = installedRecords[game.id]?.toolkit
+        let relinkerFlags = installedRecords[game.id]?.relinkerFlags ?? []
+        let customRelinkerOptions = installedRecords[game.id]?.customRelinkerOptions ?? []
         let engineNow = engineVersion(for: game)
         let diagnosis = diagnoses[game.id]
         let channel = updateChannel.rawValue
@@ -58,17 +60,19 @@ extension AppModel {
         let controllers = Controllers.shared.reportLines
         // The computer's name from SystemConfiguration: Host.current() can wait on the network.
         let names = [SCDynamicStoreCopyComputerName(nil, nil) as String?, togetherUser?.handle, togetherUser?.displayName].compactMap { $0 }
-        let secrets = allSecrets
+        let privacy = reportPrivacy(names: names)
         Task.detached(priority: .userInitiated) {
             let session = Diagnosis.lastSession(GameLog.tail(GameLog.file(titleID: game.titleID), bytes: 32 << 20))
             let since = facts?.started ?? Date().addingTimeInterval(-86_400)
             let crash = Diagnosis.crashReport(since: since, bundleIdentifier: game.bundleIdentifier, pid: facts?.pid)
             var report = SessionReport(gameName: game.name, titleID: game.titleID, gameVersion: game.version, settings: settings,
                                        system: .current(displayHz: display), launcherVersion: AppModel.launcherVersion, session: session,
-                                       privacy: .current(names: names, secrets: secrets))
+                                       privacy: privacy())
             report.updateChannel = channel
             report.unlockedWith = unlockedWith
             report.engineNow = engineNow
+            report.relinkerFlags = relinkerFlags
+            report.customRelinkerOptions = customRelinkerOptions
             report.diagnosis = diagnosis ?? Diagnosis.read(session: session, crashReport: crash)
             report.startedWithoutWindow = facts?.withoutWindow ?? false
             // A start the launcher no longer remembers says so on its start line.
@@ -120,6 +124,8 @@ extension AppModel {
         }
         rows += [
             export,
+            PanelRow(id: "copy", title: TC.text(.reportCopy), detail: TC.text(.reportCopyDetail), symbol: "doc.on.doc",
+                     kind: .action(destructive: false) { [weak self] in self?.copyReport() }),
             PanelRow(id: "issue", title: TC.text(.reportOpenIssue), detail: TC.text(.reportOpenIssueDetail), symbol: "exclamationmark.bubble",
                      kind: .action(destructive: false) { [weak self] in self?.enterSharing() }),
             PanelRow(id: "log", title: TC.text(.reportShowLog), symbol: "doc.text", kind: .action(destructive: false) { [weak self] in self?.openLog(game) }),
@@ -133,6 +139,15 @@ extension AppModel {
         }
         rows.append(PanelRow(id: "close", title: T.text(.close), symbol: "xmark", kind: .action(destructive: false) { [weak self] in self?.closeOverlay() }))
         return rows
+    }
+
+    /// Copy Report: the report and the end of the log on the clipboard, for Discord or an issue,
+    /// as on Windows and Linux. Nothing yet while the report is still being made.
+    func copyReport() {
+        guard let report = sessionReport?.report else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report.text(), forType: .string)
+        show(TC.text(.reportCopied), symbol: "doc.on.doc")
     }
 
     /// Back steps out of the shared text first; Options closes the panel.

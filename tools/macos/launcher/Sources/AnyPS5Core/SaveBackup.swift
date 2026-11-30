@@ -100,15 +100,84 @@ public enum SaveBackup {
     }
 }
 
-/// The F12 screenshots the engine writes, named <title ID>-<yyyyMMdd-HHmmss>[-n].png, and the
-/// launcher's clips beside them, named the same way but .mp4.
+/// The F12 screenshots the engine writes, named <title ID>-<yyyyMMdd-HHmmss>[-n].png, and in the
+/// game's own folder the launcher's: its clips (<game name>/<title ID>-clip-<date>-<time>.mp4),
+/// screenshots (<game name>/<title ID>-<date>-<time>.png) and the pictures of trophies
+/// (<game name>/<title ID>-trophy<id>-<date>-<time>.png).
 public enum Screenshots {
-    /// The game's screenshots and clips, newest first.
-    public static func list(titleID: String, in folder: URL) -> [URL] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return files
-            .filter { ["png", "mp4"].contains($0.pathExtension.lowercased()) && $0.lastPathComponent.hasPrefix(titleID + "-") }
-            .sorted { $0.deletingPathExtension().lastPathComponent > $1.deletingPathExtension().lastPathComponent }
+    /// The game's screenshots and clips, newest first. The time in a name goes first, whichever
+    /// words come before it (a trophy's picture has "trophy…" there), then the name.
+    public static func list(titleID: String, gameName: String? = nil, in folder: URL) -> [URL] {
+        let contents = { (place: URL) in (try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? [] }
+        let loose = contents(folder).filter { $0.lastPathComponent.hasPrefix(titleID + "-") }
+        // The game's own folder: everything in it is the game's.
+        let own = gameName.map { contents(gameFolder(in: folder, gameName: $0, titleID: titleID)) } ?? []
+        return (loose + own)
+            .filter { ["png", "mp4"].contains($0.pathExtension.lowercased()) }
+            .sorted {
+                let first = (stamp(of: $0), $0.deletingPathExtension().lastPathComponent)
+                let second = (stamp(of: $1), $1.deletingPathExtension().lastPathComponent)
+                return first > second
+            }
+    }
+
+    /// The date and time a capture's name ends in, "" for a name that has none.
+    private static func stamp(of file: URL) -> String {
+        let name = file.deletingPathExtension().lastPathComponent
+        guard let range = name.range(of: #"\d{8}-\d{6}(-\d+)?$"#, options: .regularExpression) else { return "" }
+        return String(name[range])
+    }
+
+    /// The game's own folder among the captures: its name made safe, as on Windows and Linux.
+    public static func gameFolder(in pictures: URL, gameName: String, titleID: String) -> URL {
+        pictures.appendingPathComponent(safeName(gameName, fallback: titleID), isDirectory: true)
+    }
+
+    /// A name with the characters Windows and Linux refuse in file names replaced, without
+    /// trailing dots or spaces: the same folder name there and here.
+    public static func safeName(_ name: String, fallback: String = "Game") -> String {
+        var safe = name.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1F]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: #"[. ]+$"#, with: "", options: .regularExpression)
+        if safe.isEmpty || safe.range(of: #"^(con|prn|aux|nul|com\d|lpt\d)$"#, options: [.regularExpression, .caseInsensitive]) != nil { return fallback }
+        if safe.count > 80 { safe = String(safe.prefix(80)).trimmingCharacters(in: .whitespaces) }
+        return safe
+    }
+
+    /// Where the picture taken when a trophy was earned goes: the game's own folder among the
+    /// captures, as on Windows and Linux. A trophy id is <service label>/<number>: its slash
+    /// becomes an underscore.
+    public static func trophyFile(in pictures: URL, gameName: String, titleID: String, trophyID: String, stamp: String) -> URL {
+        let id = String(trophyID.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
+        return gameFolder(in: pictures, gameName: gameName, titleID: titleID).appendingPathComponent("\(titleID)-trophy\(id)-\(stamp).png")
+    }
+
+    /// Where a clip saved at `stamp` goes: the game's own folder among the captures, beside its
+    /// pictures, as on Windows and Linux.
+    public static func clipFile(in pictures: URL, gameName: String, titleID: String, stamp: String) -> URL {
+        gameFolder(in: pictures, gameName: gameName, titleID: titleID).appendingPathComponent("\(titleID)-clip-\(stamp).mp4")
+    }
+
+    /// Where a screenshot the launcher takes (Create held) at `stamp` goes: the game's own folder
+    /// too, as on Windows and Linux. The engine's F12 ones stay loose among the captures.
+    public static func shotFile(in pictures: URL, gameName: String, titleID: String, stamp: String) -> URL {
+        gameFolder(in: pictures, gameName: gameName, titleID: titleID).appendingPathComponent("\(titleID)-\(stamp).png")
+    }
+
+    /// Each picture taken when a trophy was earned, by trophy id: the newest one.
+    public static func trophyShots(_ shots: [URL]) -> [String: URL] {
+        var byTrophy: [String: URL] = [:]
+        for shot in shots {
+            let name = shot.lastPathComponent
+            guard let range = name.range(of: #"-trophy[A-Za-z0-9_]+-\d{8}-\d{6}"#, options: .regularExpression) else { continue }
+            // "-trophy<id>-<date>-<time>": the id is what lies between.
+            let pieces = name[range].dropFirst("-trophy".count).split(separator: "-")
+            guard let id = pieces.first else { continue }
+            let trophy = id.replacingOccurrences(of: "_", with: "/")
+            if byTrophy[trophy] == nil { byTrophy[trophy] = shot }
+        }
+        return byTrophy
     }
 
     public static func isClip(_ file: URL) -> Bool {

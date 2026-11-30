@@ -61,7 +61,7 @@ extension AppModel {
     /// -1 picks the newest. Past the newest the field has the focus again. False when nothing moved.
     @discardableResult
     func pickMessage(_ step: Int) -> Bool {
-        let seqs = openThread.filter { $0.deletedAt == nil }.map(\.seq)
+        let seqs = openThread.filter { $0.deletedAt == nil }.map(\.seq) + openUnsent.indices.map(AppModel.unsentSeq(at:))
         guard !seqs.isEmpty else { return false }
         let next: Int?
         if let picked = messageActions.picked, let at = seqs.firstIndex(of: picked) {
@@ -85,7 +85,14 @@ extension AppModel {
         case .down:
             pickMessage(1)
         case .select, .options:
-            if let seq = messageActions.picked { openMessageMenu(seq) }
+            guard let seq = messageActions.picked else { break }
+            // A message that did not get there has no menu: choosing it sends it again.
+            if seq < 0 {
+                if openUnsent.indices.contains(-1 - seq) { retryMessage(openUnsent[-1 - seq]) }
+                withAnimation(Motion.focus) { messageActions.picked = nil }
+            } else {
+                openMessageMenu(seq)
+            }
         case .back, .right:
             withAnimation(Motion.focus) { messageActions.picked = nil }
             Sounds.shared.play(.back)
@@ -577,6 +584,8 @@ struct MessageMenuSheet: View {
                         .contentShape(Circle())
                         .onTapGesture { model.perform(.reactions, in: menu, reaction: reaction) }
                         .help(TChat.name(reaction))
+                        .accessibilityLabel(TChat.name(reaction))
+                        .accessibilityAddTraits(.isButton)
                 }
             }
             Text(focused ? TChat.name(all[column]) : TChat.text(.react))
@@ -655,6 +664,8 @@ struct ConversationMarks: View {
             if labelled { Text(label).font(.display(13 * scale, .medium)) }
         }
         .help(label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
     }
 }
 
@@ -682,6 +693,8 @@ struct ReplyBar: View {
                     .opacity(model.composing ? 0 : 1)
                 Image(systemName: "xmark.circle.fill").font(.system(size: 16 * scale)).foregroundStyle(.white.opacity(0.45))
                     .onTapGesture { model.cancelReplyOrEdit() }
+                    .accessibilityLabel(T.text(.cancel))
+                    .accessibilityAddTraits(.isButton)
             }
             .padding(.leading, 14 * scale).padding(.trailing, 10 * scale).padding(.vertical, 9 * scale)
             .background(
@@ -761,6 +774,9 @@ struct ReactionChips: View {
                 .contentShape(Capsule())
                 .onTapGesture { model.toggleReaction(reaction.reaction, on: message) }
                 .help(TChat.format(.reactedBy, TChat.name(reaction.reaction), names(reaction.userIds, me: me)))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(TChat.name(reaction.reaction))
+                .accessibilityAddTraits(.isButton)
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }

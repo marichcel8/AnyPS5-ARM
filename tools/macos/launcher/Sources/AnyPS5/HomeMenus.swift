@@ -23,7 +23,11 @@ extension AppModel {
         case .home:
             if hold { homeButton(hold: true) } else { _ = handle(.home) }
         case .quickMenu:
-            guard running != nil, starting == nil, pairing == nil else { return }
+            // A PS1 game in the emulator host: its own menu, or back to the game from it.
+            if retroPlay != nil, overlay == nil || retroMenuShown {
+                return overlay == nil ? openRetroMenu() : resumeRetroGame()
+            }
+            guard running != nil || emulator != nil, starting == nil, pairing == nil else { return }
             if NSApp.isActive && overlay == .quickMenu { resumeGame() } else if !NSApp.isActive { openGameMenu(.quickMenu) }
         case .screenshot:
             takeScreenshot()
@@ -47,9 +51,19 @@ extension AppModel {
             guard pairing == nil, preferences.onboarded, starting == nil, fontWait == nil else { return }
             if watchCommand(.home) != nil { return }
         }
+        // A PS1 game in the emulator host: PS, held or not, is its menu or back to the game; over
+        // any other layer, back to the game.
+        if retroPlay != nil {
+            switch overlay {
+            case nil: return openRetroMenu()
+            // Held PS on Overwrite slot N? goes back to the game too.
+            case .retroMenu, .retroOverwriteState: return resumeRetroGame()
+            default: return closeOverlay()
+            }
+        }
         let now = Date()
         if let last = lastHome, now.timeIntervalSince(last) < Self.toggleDebounce, now >= last { return }
-        if running != nil, !NSApp.isActive {
+        if running != nil || emulator != nil, !NSApp.isActive {
             lastHome = now
             return openGameMenu(hold ? .closeGame : .quickMenu)
         }
@@ -72,11 +86,12 @@ extension AppModel {
     /// the game first (with the setting on and a way in, GamePause), while the game still has
     /// the screen to see it.
     func openGameMenu(_ next: Overlay) {
-        guard running != nil, starting == nil else { return }
-        let settle = next == .quickMenu ? pauseGame() : nil
+        guard running != nil || emulator != nil, starting == nil else { return }
+        // An emulator takes no Options press from the launcher: its game is not paused.
+        let settle = next == .quickMenu && running != nil ? pauseGame() : nil
         let paused = settle != nil
         let show = { [weak self] in
-            guard let self, let game = self.running?.game else { return }
+            guard let self, let game = self.playingGame else { return }
             if let index = self.games.firstIndex(where: { $0.id == game.id }) { self.selected = index }
             self.pausedGame = paused
             self.menuIndex = 0
@@ -95,32 +110,137 @@ extension AppModel {
     func resumeGame() {
         pausedGame = false
         withAnimation(Motion.overlay) { overlay = nil }
-        guard let running else { return }
+        guard running != nil || emulator != nil else { return }
         Sounds.shared.play(.select)
         lastHome = Date()
-        NSApp.yieldActivation(to: running.app)
-        running.app.activate()
+        giveGameFront()
     }
 
+    /// Close Game from the quick menu or its question, as on Windows and Linux: the game is
+    /// asked to close so it can save, and ended if it does not (GameStop.swift).
     func closeRunningGame() {
         pausedGame = false
         withAnimation(Motion.overlay) { overlay = nil }
         Sounds.shared.play(.select)
-        running?.app.forceTerminate()
+        stopRunningGame()
     }
 
-    /// Quit AnyPS5 from the home menu: a game playing closes first.
+    /// Quit AnyPS5 from the home menu: a game playing closes first, asked to as Close Game does
+    /// and given its time to save (the app delegate's quitSteps, which every quit goes through).
     func quitApp() {
-        if let running {
-            running.app.forceTerminate()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
-        } else {
-            NSApp.terminate(nil)
+        // Games being unlocked or removed: the question first, before a game playing is closed.
+        if quitAsks {
+            menuIndex = 0
+            return open(.confirmQuitUnlocks)
         }
+        terminateApp()
+    }
+
+    /// One row of the quick menu.
+    struct QuickMenuRow {
+        let id: Int
+        let title: String
+        var detail: String?
+        let symbol: String
+        var destructive = false
+        /// What choosing it does; nil for a row that only says something (a broadcast's state).
+        var run: (() -> Void)?
+        /// A setting of the share play: left and right change it, `value` says what it is.
+        var control: PanelRow?
+        var value: String?
+        /// The share play row it shows (focus follows it when a row asks first).
+        var key: String?
+        var person: PanelPerson?
+        /// The Now playing card: ← and → skip, choosing it plays or pauses (NowPlaying.swift).
+        var track: NowPlayingTrack?
+        /// A save state's picture of the game, drawn at `pictureAspect` in the symbol's place; with
+        /// an aspect and no picture, its place is kept empty.
+        var picture: Data?
+        var pictureAspect: Double?
+    }
+
+    /// A share play's row as the quick menu shows it: what the Friends panel has, every control.
+    private func quickMenuRow(_ row: PanelRow, id: Int) -> QuickMenuRow? {
+        var item = QuickMenuRow(id: id, title: row.title, detail: row.detail, symbol: row.symbol ?? "shareplay", key: row.id, person: row.person)
+        switch row.kind {
+        case .action(let destructive, _):
+            item.destructive = destructive
+            item.run = { [weak self] in self?.activate(row) }
+        case .info(let value):
+            if !value.isEmpty { item.value = value }
+        case .toggle(let on, _):
+            item.value = T.text(on ? .on : .off)
+        case .stepper(let value, _, _, let format, _):
+            item.value = format(value)
+        case .choice(let options, let selected, _):
+            item.value = options.indices.contains(selected) ? options[selected] : nil
+        default:
+            return nil
+        }
+        if row.valueKind != .other {
+            item.control = row
+            item.run = { [weak self] in self?.activate(row) }
+        }
+        return item
+    }
+
+    /// The quick menu, as on Windows and Linux: Resume, Game Settings, the battery and heat
+    /// profile's Undo while there is one, Broadcast and Share play for the game playing (while it
+    /// is shared, every one of its controls), what Spotify or Music plays (Now playing), Close.
+    func quickMenuRows() -> [QuickMenuRow] {
+        var rows: [QuickMenuRow] = []
+        func add(_ title: String, detail: String? = nil, symbol: String, destructive: Bool = false, run: (() -> Void)?) {
+            rows.append(QuickMenuRow(id: rows.count, title: title, detail: detail, symbol: symbol, destructive: destructive, run: run))
+        }
+        add(TH.text(.resume), symbol: "play.fill", run: { [weak self] in self?.resumeGame() })
+        add(T.text(.gameSettings), symbol: "slider.horizontal.3", run: { [weak self] in self?.open(.gameSettings) })
+        if let undo = quickMenuUndo {
+            add(undo.title, detail: undo.detail, symbol: "arrow.uturn.backward", run: { [weak self] in
+                self?.undoPowerAdjustment()
+                withAnimation(Motion.focus) { self?.menuIndex = 0 }
+            })
+        }
+        if let game = running?.game {
+            // Broadcasting's own rows (Go live, or its state, its link and Stop).
+            for row in broadcastGameRows(game) where row.id != "broadcast-live-mic" {
+                let symbol = row.symbol ?? "dot.radiowaves.left.and.right"
+                switch row.kind {
+                case .action(let destructive, let run): add(row.title, detail: row.detail, symbol: symbol, destructive: destructive, run: run)
+                case .info: add(row.title, detail: row.detail, symbol: symbol, run: nil)
+                default: break
+                }
+            }
+            if togetherUser != nil, familyAllows(.sharePlay) {
+                if let hosting = share.hosting {
+                    for row in shareHostRows(hosting) {
+                        if let item = quickMenuRow(row, id: rows.count) { rows.append(item) }
+                    }
+                } else {
+                    add(share.starting ? SP.text(.starting) : SP.format(.start, game.name), detail: SP.text(.startDetail), symbol: "shareplay",
+                        run: { [weak self] in self?.startSharePlay() })
+                }
+            }
+        }
+        // The party next to the game playing: who is in it, who plays another one (Join).
+        for row in partyGameRows() {
+            if let item = quickMenuRow(row, id: rows.count) { rows.append(item) }
+        }
+        if let track = nowPlayingTrack {
+            rows.append(QuickMenuRow(id: rows.count, title: TH.text(.nowPlaying), detail: Self.nowPlayingLabel(track), symbol: "music.note",
+                                     run: { [weak self] in self?.nowPlayingCommand(.playPause) }, track: track))
+        }
+        add(TH.text(.closeGame), symbol: "xmark.circle", destructive: true, run: { [weak self] in
+            Sounds.shared.play(.select)
+            self?.menuIndex = 0
+            withAnimation(Motion.overlay) { self?.overlay = .closeGame }
+        })
+        return rows
     }
 
     /// The quick menu, "Close game?" and the home menu, from the keys and the pad.
     func gameMenuCommand(_ command: Command) -> Bool {
+        // A PS1 game's menu in the emulator host, the clicks on its rows too.
+        if overlay == .retroMenu || overlay == .retroOverwriteState { return retroCommand(command) }
         func move(_ delta: Int, count: Int) {
             let next = min(count - 1, max(0, menuIndex + delta))
             guard next != menuIndex else { return }
@@ -129,24 +249,33 @@ extension AppModel {
         }
         switch overlay {
         case .quickMenu:
-            // Resume, Game Settings, the battery and heat profiles' Undo while there is one, Close.
-            let undo = quickMenuUndo != nil
+            let rows = quickMenuRows()
+            if menuIndex >= rows.count, !rows.isEmpty { menuIndex = rows.count - 1 }
+            // A row that asks first: focus goes to Cancel, and back to the row after.
+            let asking = askingRow
+            func followAsking() {
+                guard askingRow != asking, let id = panelFocusID, let index = quickMenuRows().firstIndex(where: { $0.key == id }) else { return }
+                withAnimation(Motion.focus) { menuIndex = index }
+            }
             switch command {
-            case .up, .left: move(-1, count: undo ? 4 : 3)
-            case .down, .right: move(1, count: undo ? 4 : 3)
-            case .back: resumeGame()
-            case .select:
-                switch menuIndex {
-                case 0: resumeGame()
-                case 1: open(.gameSettings)
-                case 2 where undo:
-                    undoPowerAdjustment()
-                    withAnimation(Motion.focus) { menuIndex = 0 }
-                default:
-                    Sounds.shared.play(.select)
-                    menuIndex = 0
-                    withAnimation(Motion.overlay) { overlay = .closeGame }
+            case .up: move(-1, count: rows.count)
+            case .down: move(1, count: rows.count)
+            case .left, .right:
+                let delta = command == .left ? -1 : 1
+                if rows.indices.contains(menuIndex), rows[menuIndex].track != nil {
+                    // On the Now playing card: the track before, the track after.
+                    nowPlayingCommand(delta < 0 ? .previous : .next)
+                } else if rows.indices.contains(menuIndex), let control = rows[menuIndex].control {
+                    change(control, by: delta)
+                } else {
+                    move(delta, count: rows.count)
                 }
+            case .back:
+                if cancelAsk() { followAsking() } else { resumeGame() }
+            case .select:
+                guard rows.indices.contains(menuIndex) else { return true }
+                rows[menuIndex].run?()
+                followAsking()
             default: break
             }
         case .closeGame:
@@ -192,6 +321,39 @@ extension AppModel {
             case .down, .right: move(1, count: 2)
             case .back, .options: closeOverlay()
             case .select: menuIndex == 0 ? sendLauncherReport() : putLauncherReportAside()
+            default: break
+            }
+        case .confirmCancelUnlock:
+            // "Cancel the unlock of <game>?", Keep going first: only Select on Cancel unlock drops it.
+            switch command {
+            case .up, .left: move(-1, count: 2)
+            case .down, .right: move(1, count: 2)
+            case .back, .options: keepUnlocking()
+            case .select: menuIndex == 1 ? cancelUnlockAnswered() : keepUnlocking()
+            default: break
+            }
+        case .confirmQuitUnlocks:
+            // Quitting while games are unlocked or removed: Go back first.
+            switch command {
+            case .up, .left: move(-1, count: 2)
+            case .down, .right: move(1, count: 2)
+            case .back, .options: closeOverlay()
+            case .select:
+                if menuIndex == 1 {
+                    Sounds.shared.play(.select)
+                    quitWithUnlocks()
+                } else {
+                    closeOverlay()
+                }
+            default: break
+            }
+        case .confirmDeleteGame:
+            // "Delete <game>?", Cancel first: only Select on the destructive answer deletes.
+            switch command {
+            case .up, .left: move(-1, count: 2)
+            case .down, .right: move(1, count: 2)
+            case .back, .options: cancelDeleteGame()
+            case .select: menuIndex == 1 ? confirmDeleteGame() : cancelDeleteGame()
             default: break
             }
         case .profileMenu:
@@ -262,11 +424,11 @@ extension AppModel {
     /// Create held (or Screenshot's shortcut): the game's picture as it is now, beside its clips
     /// in the gallery.
     func takeScreenshot() {
+        if noRetroCapture() { return }
         guard let game = running?.game, let pid = running?.app.processIdentifier else { return }
         guard familyAllows(.mediaSharing) else { return TrophyBanner.shared.notice(FS.refusal(.mediaSharing), detail: "", symbol: "hand.raised.fill", sounds: preferences.sounds) }
-        let folder = screenshotsFolder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("\(game.titleID)-\(Self.captureStamp()).png")
+        let file = Screenshots.shotFile(in: screenshotsFolder, gameName: game.name, titleID: game.titleID, stamp: Self.captureStamp())
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         Task { @MainActor in
             do {
                 try await Self.screenshot(pid: pid, to: file)
@@ -277,6 +439,22 @@ extension AppModel {
             } catch {
                 TrophyBanner.shared.notice(TH.text(.screenshotFailed), detail: "\(error)", symbol: "exclamationmark.triangle.fill", sounds: self.preferences.sounds)
             }
+        }
+    }
+
+    /// A trophy earned while the game is in front: a picture of the game at that moment into the
+    /// gallery, as on Windows and Linux; it opens from the trophy (Enter, or a click on it). Without
+    /// Screen Recording permission or a window on screen there is simply no picture, and no
+    /// system prompt asking for one in the middle of a game.
+    func takeTrophyShot(of game: Game, trophy: TrophySet.Trophy) {
+        guard running?.game.id == game.id, let pid = running?.app.processIdentifier, familyAllows(.mediaSharing), CGPreflightScreenCaptureAccess() else { return }
+        let file = Screenshots.trophyFile(in: screenshotsFolder, gameName: game.name, titleID: game.titleID, trophyID: trophy.id, stamp: Self.captureStamp())
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        Task { @MainActor in
+            do { try await Self.screenshot(pid: pid, to: file) } catch { return }
+            guard self.selectedGame?.id == game.id else { return }
+            self.trophyShots[trophy.id] = file
+            if self.overlay == .gallery { self.reloadGalleryShots() }
         }
     }
 
@@ -475,10 +653,17 @@ struct GameMenuCard: View {
         let symbol: String
         var destructive = false
         var disabled = false
+        var value: String?
+        var person: PanelPerson?
+        var track: NowPlayingTrack?
+        var picture: Data?
+        var pictureAspect: Double?
     }
 
     var body: some View {
-        let game = model.overlay == .homeMenu || model.overlay == .profileMenu || model.overlay == .confirmQuit || model.overlay == .launcherReport ? nil : (model.selectedGame ?? model.runningGame)
+        let game = model.overlay == .homeMenu || model.overlay == .profileMenu || model.overlay == .confirmQuit || model.overlay == .confirmQuitUnlocks || model.overlay == .launcherReport ? nil
+            : model.overlay == .confirmDeleteGame ? model.deleteAsk?.plan.game : model.overlay == .confirmCancelUnlock ? model.cancelAsking
+            : model.overlay == .retroMenu || model.overlay == .retroOverwriteState ? model.retroPlay?.game : (model.selectedGame ?? model.runningGame)
         ZStack {
             FrostFill(opacity: 0.6).ignoresSafeArea()
                 .contentShape(Rectangle())
@@ -491,6 +676,9 @@ struct GameMenuCard: View {
                     // one that cannot be undone on the right. Its line (a game closing with the
                     // launcher) sits under the question rather than in the button.
                     let answers = items(game)
+                    if model.overlay == .confirmDeleteGame, let ask = model.deleteAsk {
+                        deleteBody(ask).padding(.top, -4 * scale).padding(.bottom, 22 * scale)
+                    }
                     if let detail = answers.first(where: \.destructive)?.detail {
                         Text(detail).font(.display(14 * scale)).foregroundStyle(.white.opacity(0.66))
                             .fixedSize(horizontal: false, vertical: true)
@@ -502,9 +690,28 @@ struct GameMenuCard: View {
                         }
                     }
                 } else {
-                    VStack(spacing: 10 * scale) {
-                        ForEach(items(game)) { item in
-                            row(item)
+                    // Short, the rows as they are; while a share play lists its controls, a list
+                    // that scrolls and keeps the focused row in view.
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 10 * scale) {
+                            ForEach(items(game)) { item in
+                                row(item)
+                            }
+                        }
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical, showsIndicators: false) {
+                                VStack(spacing: 10 * scale) {
+                                    ForEach(items(game)) { item in
+                                        row(item).id(item.id)
+                                    }
+                                }
+                                .padding(.vertical, 8 * scale)
+                                .padding(.horizontal, 6 * scale)
+                            }
+                            .padding(.horizontal, -6 * scale)
+                            .onChange(of: model.menuIndex) { _, index in
+                                withAnimation(Motion.focus) { proxy.scrollTo(index, anchor: .center) }
+                            }
                         }
                     }
                 }
@@ -513,7 +720,7 @@ struct GameMenuCard: View {
             }
             .padding(.horizontal, twoChoice ? 32 * scale : 40 * scale)
             .padding(.vertical, twoChoice ? 30 * scale : 36 * scale)
-            .frame(width: (twoChoice ? 480 : model.overlay == .closeGame ? 560 : 520) * scale)
+            .frame(width: (model.overlay == .confirmDeleteGame ? 580 : model.overlay == .confirmQuitUnlocks || model.overlay == .confirmCancelUnlock ? 540 : twoChoice ? 480 : model.overlay == .closeGame ? 560 : 520) * scale)
             .glass(30 * scale, opacity: 0.5)
             .overlay(alignment: .top) {
                 // The accent edge the console's cards wear: which game the menu is about.
@@ -530,7 +737,7 @@ struct GameMenuCard: View {
 
     @ViewBuilder private func header(_ game: Game?) -> some View {
         HStack(alignment: .center, spacing: 18 * scale) {
-            if model.overlay == .homeMenu || model.overlay == .profileMenu || model.overlay == .confirmQuit {
+            if model.overlay == .homeMenu || model.overlay == .profileMenu || model.overlay == .confirmQuit || model.overlay == .confirmQuitUnlocks {
                 ProfileTileAvatar(profile: model.currentProfile, picture: model.profilePicture, size: 64 * scale)
             } else if model.overlay == .launcherReport {
                 // The launcher's own trouble: its mark, not a game's.
@@ -571,9 +778,12 @@ struct GameMenuCard: View {
     private var kicker: String {
         switch model.overlay {
         case .closeGame: return TH.text(.closeGame)
-        case .homeMenu, .confirmQuit: return TH.text(.homeMenuKicker)
+        case .homeMenu, .confirmQuit, .confirmQuitUnlocks: return TH.text(.homeMenuKicker)
+        case .confirmCancelUnlock: return TUnlock.text(.cancelUnlock)
         case .profileMenu: return TPro.text(.menuKicker)
         case .launcherReport: return TC.text(.launcherReportWhen)
+        case .confirmDeleteGame: return T.text(.deleteGame)
+        case .retroOverwriteState: return TRetro.text(.retroMenuSaveState)
         default: return TH.text(.quickMenuKicker)
         }
     }
@@ -583,16 +793,23 @@ struct GameMenuCard: View {
         case .closeGame: return TH.format(.closeGameTitle, game?.name ?? "")
         case .homeMenu, .profileMenu: return model.currentProfile?.name ?? model.preferences.profileName
         case .confirmQuit: return TH.text(.quitQuestion)
+        case .confirmQuitUnlocks: return TUnlock.text(model.hasUserUnlock ? .quitUnlocksTitle : .quitRemovingTitle)
+        case .confirmCancelUnlock: return TUnlock.format(.cancelUnlockAskTitle, game?.name ?? "")
         case .launcherReport: return model.launcherReport?.headline ?? ""
+        case .confirmDeleteGame: return T.format(model.deleteAsk?.permanent == true ? .deleteGameForeverTitle : .deleteGameTitle, game?.name ?? "")
+        // A PS1 game's menu: a section's page is headed with its name.
+        case .retroMenu: return model.retroMenuTitle ?? game?.name ?? ""
+        case .retroOverwriteState: return model.retroOverwriteQuestion?.title ?? ""
         default: return game?.name ?? ""
         }
     }
 
     @ViewBuilder private func status(_ game: Game?) -> some View {
         switch model.overlay {
-        case .quickMenu:
+        case .quickMenu, .retroMenu:
             HStack(spacing: 8 * scale) {
-                if model.pausedGame {
+                // A PS1 game in the emulator host is paused while its menu is open.
+                if model.pausedGame || model.overlay == .retroMenu {
                     Label(TH.text(.paused), systemImage: "pause.fill")
                         .labelStyle(.titleAndIcon)
                         .font(.display(12 * scale, .semibold))
@@ -674,20 +891,47 @@ struct GameMenuCard: View {
         case .launcherReport:
             return [Item(id: 0, title: TC.text(.launcherReportSend), detail: TC.text(.launcherReportSendDetail), symbol: "paperplane.fill"),
                     Item(id: 1, title: TC.text(.launcherReportLater), detail: TC.text(.launcherReportLaterDetail), symbol: "clock.arrow.circlepath")]
+        case .confirmCancelUnlock:
+            return [Item(id: 0, title: TUnlock.text(.keepGoing), symbol: "arrow.uturn.backward"),
+                    Item(id: 1, title: TUnlock.text(.cancelUnlock), detail: TUnlock.text(.cancelUnlockAskDetail), symbol: "xmark.circle.fill", destructive: true)]
+        case .confirmQuitUnlocks:
+            // A removal can be neither paused nor cancelled: the card says so.
+            let unlocks = model.hasUserUnlock
+            let detail = [unlocks ? TUnlock.text(.quitUnlocksDetail) : nil, model.removals.isEmpty ? nil : TUnlock.text(.quitRemovingNote)].compactMap { $0 }.joined(separator: " ")
+            return [Item(id: 0, title: TUnlock.text(.quitGoBack), symbol: "arrow.uturn.backward"),
+                    Item(id: 1, title: TUnlock.text(unlocks ? .quitCancelAndQuit : .quitAnyway), detail: detail.isEmpty ? nil : detail, symbol: "power", destructive: true)]
+        case .confirmDeleteGame:
+            let permanent = model.deleteAsk?.permanent == true
+            return [Item(id: 0, title: T.text(.cancel), symbol: "arrow.uturn.backward"),
+                    Item(id: 1, title: T.text(permanent ? .deleteGameForever : .deleteGame), symbol: permanent ? "trash.slash.fill" : "trash.fill", destructive: true)]
         case .profileMenu:
             return model.profileMenuItems().map { Item(id: $0.id, title: $0.title, detail: $0.detail, symbol: $0.symbol) }
+        case .retroMenu:
+            return model.retroMenuRows().map { Item(id: $0.id, title: $0.title, detail: $0.detail, symbol: $0.symbol, destructive: $0.destructive, disabled: $0.run == nil, value: $0.value,
+                                                    picture: $0.picture, pictureAspect: $0.pictureAspect) }
+        case .retroOverwriteState:
+            // Overwrite slot N?: Cancel first, where the focus starts, then Overwrite, which says when
+            // the state it replaces was saved.
+            return [Item(id: 0, title: T.text(.cancel), symbol: "arrow.uturn.backward"),
+                    Item(id: 1, title: TRetro.text(.retroStateOverwrite), detail: model.retroOverwriteQuestion?.detail, symbol: "square.and.arrow.down.fill",
+                         destructive: true)]
         default:
-            var items = [Item(id: 0, title: TH.text(.resume), symbol: "play.fill"),
-                         Item(id: 1, title: T.text(.gameSettings), symbol: "slider.horizontal.3")]
-            if let undo = model.quickMenuUndo {
-                items.append(Item(id: 2, title: undo.title, detail: undo.detail, symbol: "arrow.uturn.backward"))
-            }
-            items.append(Item(id: items.count, title: TH.text(.closeGame), symbol: "xmark.circle", destructive: true))
-            return items
+            return model.quickMenuRows().map { Item(id: $0.id, title: $0.title, detail: $0.detail, symbol: $0.symbol, destructive: $0.destructive, disabled: $0.run == nil, value: $0.value, person: $0.person, track: $0.track) }
         }
     }
 
-    private func row(_ item: Item) -> some View {
+    /// A row of the menu, or the Now playing card in its place.
+    @ViewBuilder private func row(_ item: Item) -> some View {
+        if let track = item.track {
+            NowPlayingCard(track: track, focused: model.menuIndex == item.id, accent: model.accent,
+                           focus: { model.menuIndex = item.id }, command: { model.nowPlayingCommand($0) })
+                .hoverTick("menu-\(item.id)")
+        } else {
+            plainRow(item)
+        }
+    }
+
+    private func plainRow(_ item: Item) -> some View {
         let focused = model.menuIndex == item.id
         // Focused, a destructive item turns red rather than white: what X does here cannot be undone.
         let danger = focused && item.destructive
@@ -697,7 +941,15 @@ struct GameMenuCard: View {
             _ = model.gameMenuCommand(.select)
         } label: {
             HStack(spacing: 14 * scale) {
-                Image(systemName: item.symbol).font(.system(size: 17 * scale, weight: .semibold)).frame(width: 24 * scale)
+                if let person = item.person {
+                    ProfileAvatar(url: person.avatar, name: person.name, size: 26 * scale, glow: false, picture: person.picture)
+                } else if let aspect = item.pictureAspect {
+                    // A save state's slot: the game's picture of that moment at its aspect, or its
+                    // place kept, so the titles line up.
+                    RetroStateThumbnail(png: item.picture, aspect: aspect, height: 44 * scale, scale: scale)
+                } else {
+                    Image(systemName: item.symbol).font(.system(size: 17 * scale, weight: .semibold)).frame(width: 24 * scale)
+                }
                 VStack(alignment: .leading, spacing: 2 * scale) {
                     Text(item.title).font(.display(18 * scale, .semibold))
                     if let detail = item.detail {
@@ -705,6 +957,11 @@ struct GameMenuCard: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if let value = item.value {
+                    Text(value).font(.display(15 * scale, .semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: 170 * scale, alignment: .trailing)
+                }
                 if focused && !item.disabled {
                     Image(systemName: "chevron.right").font(.system(size: 13 * scale, weight: .bold)).opacity(0.5)
                 }
@@ -732,8 +989,59 @@ struct GameMenuCard: View {
         .accessibilityLabel(item.title)
     }
 
-    /// Quit AnyPS5? and Close the game?: a plain yes or no, drawn as two answers side by side.
-    private var twoChoice: Bool { model.overlay == .confirmQuit || model.overlay == .closeGame }
+    /// Quit AnyPS5?, Close the game? and Delete the game?: a plain yes or no, drawn as two
+    /// answers side by side.
+    private var twoChoice: Bool {
+        model.overlay == .confirmQuit || model.overlay == .closeGame || model.overlay == .confirmDeleteGame || model.overlay == .confirmCancelUnlock || model.overlay == .confirmQuitUnlocks
+            || model.overlay == .retroOverwriteState
+    }
+
+    /// What the Delete game card says before its answers: the game's folder as a file strip (its
+    /// path, what it takes on the disk, what goes with it), then what goes and what stays.
+    private func deleteBody(_ ask: DeleteAsk) -> some View {
+        let trash = T.text(.trashMac)
+        return VStack(alignment: .leading, spacing: 12 * scale) {
+            HStack(alignment: .top, spacing: 12 * scale) {
+                Image(systemName: "folder.fill").font(.system(size: 16 * scale, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 20 * scale).padding(.top, 1 * scale)
+                VStack(alignment: .leading, spacing: 6 * scale) {
+                    // A path reads left to right in every language.
+                    Text(ask.plan.folder.path).font(.display(13.5 * scale, .medium)).foregroundStyle(.white)
+                        .lineLimit(3).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                        .environment(\.layoutDirection, .leftToRight)
+                    if !ask.plan.extras.isEmpty {
+                        Text(T.format(.deleteGameWith, ask.plan.extras.map(\.lastPathComponent).joined(separator: ", ")))
+                            .font(.display(12.5 * scale)).foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8 * scale)
+                Text((ask.size ?? -1).byteText).font(.display(13 * scale, .bold)).monospacedDigit().foregroundStyle(.white)
+                    .padding(.horizontal, 10 * scale).padding(.vertical, 4 * scale)
+                    .background(Capsule().fill(Color.white.opacity(0.1)))
+            }
+            .padding(.leading, 14 * scale).padding(.trailing, 12 * scale).padding(.vertical, 12 * scale)
+            .background(RoundedRectangle(cornerRadius: 16 * scale, style: .continuous).fill(Color.white.opacity(0.06)))
+            .overlay(RoundedRectangle(cornerRadius: 16 * scale, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+            .padding(.bottom, 4 * scale)
+            if ask.permanent {
+                deleteLine("exclamationmark.triangle.fill", Color(red: 1, green: 0.7, blue: 0.36), T.format(.deleteGameNoTrash, trash))
+            }
+            deleteLine(ask.permanent ? "trash.slash.fill" : "trash", Color(red: 1, green: 0.6, blue: 0.55),
+                       ask.permanent ? T.text(.deleteGameGoesForever) : T.format(.deleteGameGoes, trash))
+            deleteLine("checkmark.shield", Color(red: 0.44, green: 0.85, blue: 0.6), T.text(.deleteGameStays))
+        }
+    }
+
+    private func deleteLine(_ symbol: String, _ tint: Color, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12 * scale) {
+            Image(systemName: symbol).font(.system(size: 14 * scale, weight: .semibold)).foregroundStyle(tint)
+                .frame(width: 20 * scale).padding(.top, 2 * scale)
+            Text(text).font(.display(13.5 * scale)).foregroundStyle(.white.opacity(0.72))
+                .lineSpacing(2 * scale).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
 
     /// One answer of a yes or no: a pill. Focused, the way back turns white and the destructive
     /// one red; the way back wears its key (esc, or ○ with a controller).
@@ -780,7 +1088,8 @@ struct GameMenuCard: View {
             Hint(keys: twoChoice ? "← →" : "↑ ↓", label: T.text(.hintMove))
             Hint(keys: "↩ / ✕", label: T.text(.hintSelect))
             Spacer(minLength: 0)
-            if model.overlay == .homeMenu || model.overlay == .profileMenu || model.overlay == .confirmQuit || model.overlay == .launcherReport {
+            if model.overlay == .homeMenu || model.overlay == .profileMenu || model.overlay == .confirmQuit || model.overlay == .launcherReport || model.overlay == .confirmDeleteGame
+                || model.overlay == .confirmCancelUnlock || model.overlay == .confirmQuitUnlocks || model.overlay == .retroOverwriteState {
                 Hint(keys: "esc / ○", label: T.text(.hintBack))
             } else {
                 Hint(keys: "PS / esc / ○", label: TH.text(.resume))
@@ -791,14 +1100,14 @@ struct GameMenuCard: View {
 
 extension AppModel {
     /// The game playing, whichever game the home screen has selected.
-    var runningGame: Game? { running?.game }
+    var runningGame: Game? { playingGame }
 }
 
 extension AppModel {
     /// The PS menus take every command while one is up.
     func gameMenuCommandIfOpen(_ command: Command) -> Bool? {
         switch overlay {
-        case .quickMenu, .closeGame, .homeMenu, .profileMenu, .confirmQuit, .launcherReport: return gameMenuCommand(command)
+        case .quickMenu, .closeGame, .homeMenu, .profileMenu, .confirmQuit, .launcherReport, .confirmDeleteGame, .confirmCancelUnlock, .confirmQuitUnlocks: return gameMenuCommand(command)
         default: return nil
         }
     }

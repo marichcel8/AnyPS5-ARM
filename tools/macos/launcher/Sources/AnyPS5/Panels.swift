@@ -19,6 +19,8 @@ struct PanelRow: Identifiable {
         case text(String, set: (String) -> Void)
         /// A pad action's keys and mouse buttons (ini sources); choosing it waits for a key.
         case keys([String], capturing: Bool, capture: () -> Void)
+        /// Settings › About's credits (AboutCredits.swift): ← and → go from face to face.
+        case credits(PanelCredits)
     }
 
     let id: String
@@ -28,6 +30,11 @@ struct PanelRow: Identifiable {
     let kind: Kind
     /// Someone on AnyTogether: their avatar stands in for the symbol.
     var person: PanelPerson?
+    /// A picture (a game's icon) that stands in for the symbol.
+    var picture: Data?
+    /// The picture's width to its height when it is not square (a save state's picture of the game);
+    /// a row with one and no `picture` holds the picture's place empty, so a list of them lines up.
+    var pictureAspect: Double?
     /// The detail is advice to read whole (the controller troubleshooter): no line limit.
     var wraps = false
     /// What △ does on this row, with the hint saying so (a Hub theme: Wear on my profile).
@@ -155,12 +162,18 @@ extension AppModel {
                 }),
                 PanelRow(id: "play", title: T.text(.playNow), detail: T.text(.playNowDetail), symbol: "play.fill", kind: .action(destructive: false) { [weak self] in
                     self?.closeOverlay()
-                    self?.play(game)
+                    self?.playAsItIs(game)
                 }),
             ])]
         case .noSpace:
             guard let (game, shortage) = spaceShortage else { return [] }
             return [PanelCategory(id: "noSpace", title: TPrep.text(.noSpaceTitle), symbol: "externaldrive.badge.exclamationmark", rows: noSpaceRows(game, shortage))]
+        case .joinBlocked:
+            guard let block = joinBlock else { return [] }
+            return [PanelCategory(id: "joinBlocked", title: PT.text(.blockedTitle), symbol: "exclamationmark.triangle", rows: joinBlockedRows(block))]
+        case .joinOrHost:
+            guard let choice = joinChoice else { return [] }
+            return [PanelCategory(id: "joinOrHost", title: choice.game.name, symbol: "person.2.wave.2", rows: joinOrHostRows(choice))]
         case .signIn: return [PanelCategory(id: "signin", title: "AnyTogether", symbol: "person.2.circle", rows: signInRows())]
         case .gameFiles: return [PanelCategory(id: "files", title: gameFilesTitle, symbol: "archivebox", rows: gameFilesRows())]
         default: return []
@@ -237,7 +250,7 @@ extension AppModel {
         appearance += [
             PanelRow(id: "themes", title: T.text(.themes), detail: T.text(.themesDetail), symbol: "square.grid.2x2", kind: .action(destructive: false) { [weak self] in self?.open(.themes) }),
             PanelRow(id: "studio", title: T.text(.themeStudio), detail: T.text(.themeStudioDetail), symbol: "wand.and.stars", kind: .action(destructive: false) { [weak self] in self?.openStudio() }),
-            PanelRow(id: "backdrop", title: T.text(.background), symbol: "photo.on.rectangle", kind: .choice(options: [lookStyle.isGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency && (preferences.glassTransparency ?? 1) > 0 ? TG.text(.desktop) : T.text(.backgroundTheme), T.text(.backgroundImage), T.text(.backgroundVideo)], selected: [Preferences.Backdrop.theme, .image, .video].firstIndex(of: preferences.backdrop) ?? 0) { [weak self] index in
+            PanelRow(id: "backdrop", title: T.text(.background), symbol: "photo.on.rectangle", kind: .choice(options: [lookStyle.isGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency && preferences.reduceTransparency != true && (preferences.glassTransparency ?? 1) > 0 ? TG.text(.desktop) : T.text(.backgroundTheme), T.text(.backgroundImage), T.text(.backgroundVideo)], selected: [Preferences.Backdrop.theme, .image, .video].firstIndex(of: preferences.backdrop) ?? 0) { [weak self] index in
                 let backdrop = [Preferences.Backdrop.theme, .image, .video][index]
                 if backdrop != .theme && (self?.preferences.backdropFile == nil || self?.preferences.backdrop != backdrop) {
                     self?.chooseBackdrop(backdrop)
@@ -260,13 +273,18 @@ extension AppModel {
             }))
         }
         if lookStyle.isGlass {
+            // Only Glass has transparency to reduce, as on Windows and Linux.
+            appearance.append(PanelRow(id: "transparency", title: TG.text(.reduceTransparency), detail: TG.text(.reduceTransparencyDetail), symbol: "square.stack",
+                                       kind: .toggle(preferences.reduceTransparency == true) { [weak self] value in self?.preferences.reduceTransparency = value ? true : nil }))
             // The see-through window: how much of the desktop shows, and the key art over it.
             let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-            appearance += [
+            appearance += preferences.reduceTransparency == true ? [] : [
                 PanelRow(id: "glassTransparency", title: TG.text(.transparency), detail: TG.text(reduced ? .transparencyReduced : .transparencyDetail), symbol: "square.on.square.dashed",
                          kind: .stepper(value: preferences.glassTransparency ?? GlassWindowRecipe.defaultTransparency, range: 0...100, step: 10, format: Self.percent) { [weak self] value in
                              self?.preferences.glassTransparency = value == GlassWindowRecipe.defaultTransparency ? nil : value
                          }),
+            ]
+            appearance += [
                 PanelRow(id: "glassArtwork", title: TG.text(.artworkBehind), detail: TG.text(.artworkBehindDetail), symbol: "photo",
                          kind: .toggle(preferences.glassArtwork == true) { [weak self] value in self?.preferences.glassArtwork = value ? true : nil }),
             ]
@@ -292,6 +310,8 @@ extension AppModel {
             PanelRow(id: "prepare", title: TPrep.text(.prepareNewGames), detail: TPrep.text(.prepareNewGamesDetail), symbol: "arrow.down.circle",
                      kind: .toggle(preparesNewGames) { [weak self] value in self?.preferences.prepareNewGames = value ? nil : false }),
             PanelRow(id: "clones", title: T.text(.installedSize), kind: .info("")),
+            // Emulator games, the library's last row, as on Windows and Linux.
+            retroLibraryRow(),
         ]
 
         let language = PanelRow(id: "language", title: T.text(.language), symbol: "globe", kind: .choice(options: Language.allCases.map(\.displayName), selected: Language.allCases.firstIndex(of: preferences.language) ?? 0) { [weak self] index in
@@ -347,6 +367,8 @@ extension AppModel {
                 if value { self?.checkForUpdate() }
             }),
         ]
+        // Now playing, after Discord's two rows, as on Windows and Linux.
+        if let discord = behaviour.firstIndex(where: { $0.id == "discordJoin" }) { behaviour.insert(contentsOf: nowPlayingSettingsRows(), at: discord + 1) }
         if rosettaMissing {
             behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstall), detail: T.text(.rosettaMissing), symbol: "cpu", kind: .action(destructive: false) { [weak self] in self?.installRosetta() }))
         } else {
@@ -392,7 +414,9 @@ extension AppModel {
                               symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in self?.checkForUpdatesNow() }))
         about += [
             PanelRow(id: "toolkit", title: T.text(.toolkitVersion), kind: .info(builtInToolkit.map { Toolkit.shortVersion($0.version) } ?? "—")),
-            PanelRow(id: "author", title: T.text(.madeBy), kind: .info("Utku Halis")),
+        ]
+        about += creditRows()
+        about += [
             PanelRow(id: "github", title: "GitHub", detail: "github.com/AnyTogether/AnyPS5-ARM", symbol: "chevron.left.forwardslash.chevron.right", kind: .action(destructive: false) {
                 NSWorkspace.shared.open(URL(string: "https://github.com/AnyTogether/AnyPS5-ARM")!)
             }),
@@ -420,14 +444,15 @@ extension AppModel {
             : connectedPhones.isEmpty ? "" : T.format(.phonesConnectedCount, connectedPhones.count))))
         for device in phones {
             let online = connectedPhones.contains(device.id)
-            advanced.append(PanelRow(id: "phone-" + device.id, title: online ? "\(device.name) · \(T.text(.phoneOnline))" : device.name, detail: T.text(.phoneRemove),
-                                     symbol: online ? "iphone.gen3.radiowaves.left.and.right" : "iphone.gen3", kind: .action(destructive: true) { [weak self] in
+            // The device's kind before its name; whether it is connected now is said under it.
+            advanced.append(PanelRow(id: "phone-" + device.id, title: AppModel.phoneTitle(device.name), detail: T.text(online ? .phoneRemoveOnline : .phoneRemove),
+                                     symbol: AppModel.phoneSymbol(device.name), kind: .action(destructive: true) { [weak self] in
                 self?.removePhone(device.id)
             }))
         }
         if phoneServerOn { advanced += browserPlayRows() }
 
-        return [
+        var categories = [
             PanelCategory(id: "profiles", title: TPro.text(.profilesCategory), symbol: "person.crop.circle", rows: profileRows()),
             PanelCategory(id: "appearance", title: T.text(.appearance), symbol: "paintbrush", rows: appearance),
             PanelCategory(id: "library", title: T.text(.storage), symbol: "square.grid.2x2", rows: library),
@@ -447,9 +472,18 @@ extension AppModel {
             PanelCategory(id: "fonts", title: TF.text(.title), symbol: "textformat", rows: fontRows()),
             PanelCategory(id: "about", title: T.text(.about), symbol: "info.circle", rows: about),
         ]
+        // Settings › Emulators while Emulator games is on, before About, as on Windows and Linux.
+        if listsRetroGames { categories.insert(standaloneEmulatorSettings(), at: categories.count - 1) }
+        // Restore All, the last row of each section with preferences of its own (SettingsSectionReset.swift).
+        return categories.map { category in
+            guard Self.settingsSectionsWithReset.contains(category.id) else { return category }
+            return PanelCategory(id: category.id, title: category.title, symbol: category.symbol, rows: category.rows + [settingsSectionResetRow(category.id)])
+        }
     }
 
     private func gameRows(_ game: Game) -> [PanelRow] {
+        // A disc has its emulator and its log, nothing of a PS5 game's.
+        if let disc = game.retro { return retroGameRows(game, disc) }
         let settings = settings(for: game)
         // The game playing can be broadcast from here (BroadcastPanel.swift).
         var rows: [PanelRow] = broadcastGameRows(game)
@@ -495,6 +529,13 @@ extension AppModel {
         rows.append(PanelRow(id: "addUpdate", title: TFiles.text(.addUpdate), detail: TFiles.text(.addUpdateDetail), symbol: "plus.square.on.square",
                              kind: .action(destructive: false) { [weak self] in self?.addUpdate(game) }))
         let state = state(of: game)
+        if case .running = state {
+            rows.insert(PanelRow(id: "stopGame", title: TH.text(.stopGame), detail: TH.text(.stopGameDetail), symbol: "stop.circle",
+                                 kind: .action(destructive: true) { [weak self] in
+                self?.closeOverlay()
+                self?.stopRunningGame()
+            }), at: 0)
+        }
         if case .installed = state {
             rows.append(PanelRow(id: "reinstall", title: T.text(.reinstall), symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
@@ -528,6 +569,17 @@ extension AppModel {
         if case .installed = state {
             rows.append(PanelRow(id: "uninstall", title: T.text(.uninstall), symbol: "trash", kind: .action(destructive: true) { [weak self] in self?.open(.confirmUninstall) }))
         }
+        // Last, after Uninstall: the game itself off the disk, whatever its state. While it plays
+        // or is being unlocked the row says why not.
+        rows.append(PanelRow(id: "deleteGame", title: T.text(.deleteGame), detail: deleteBlock(game) ?? T.text(.deleteGameDetail), symbol: "xmark.bin",
+                             kind: .action(destructive: true) { [weak self] in self?.askDeleteGame(game) }))
+        // A failed unlock's error first: the end of it, as Update from Git shows its own; all of it
+        // goes to the clipboard, as on Windows and Linux.
+        if let failure = failures[game.id] {
+            let lines = failure.split(whereSeparator: \.isNewline).suffix(2).map { $0.trimmingCharacters(in: .whitespaces) }
+            rows.insert(PanelRow(id: "unlockError", title: TC.text(.unlockError), detail: (lines + [TC.text(.unlockErrorCopy)]).joined(separator: " · "), symbol: "exclamationmark.triangle",
+                                 kind: .action(destructive: false) { [weak self] in self?.copyFailure(game) }, wraps: true), at: 0)
+        }
         return rows
     }
 
@@ -554,7 +606,8 @@ extension AppModel {
         let changes = settings(for: game).controls ?? [:]
         // The game's own actions, when its files name them, under each button.
         let actions = gameControls[game.id] ?? [:]
-        var rows = gyroRows(game)
+        // A disc in the emulator host has no gyro: its keys only.
+        var rows = game.retro == nil ? gyroRows(game) : []
         rows.append(PanelRow(id: "hint", title: T.text(.controlsHint), detail: actions.isEmpty ? nil : T.text(.controlsFromGame), kind: .info("")))
         for action in PadAction.allCases {
             rows.append(PanelRow(id: action.rawValue, title: action.title, detail: actions[action]?.joined(separator: " · "), symbol: action.symbol,
@@ -584,7 +637,7 @@ extension AppModel {
         let times: (Int) -> String = { String(format: "%.1f×", Double($0) / 10) }
         let tenths: (Int) -> String = { String(format: "%.1f", Double($0) / 10) }
         let milliseconds: (Int) -> String = { $0 == 0 ? T.text(.off) : "\($0) ms" }
-        return [
+        let tuned: [PanelRow] = [
             PanelRow(id: "sticksSection", title: T.text(.sectionSticks), kind: .info("")),
             tune("leftDeadzone", .leftDeadzone, .deadzoneDetail, "l.joystick", tuning.leftDeadzone, 0...90, 2, percent) { $0.leftDeadzone = $1 },
             tune("rightDeadzone", .rightDeadzone, .deadzoneDetail, "r.joystick", tuning.rightDeadzone, 0...90, 2, percent) { $0.rightDeadzone = $1 },
@@ -604,6 +657,8 @@ extension AppModel {
             PanelRow(id: "shaderCache", title: T.text(.shaderCache), detail: T.text(.shaderCacheDetail), symbol: "square.stack.3d.up", kind: .toggle(settings.shaderCache ?? true) { [weak self] value in
                 self?.update(game) { $0.shaderCache = value ? nil : false }
             }),
+        ]
+        let shared: [PanelRow] = [
             PanelRow(id: "shareSection", title: T.text(.sectionShare), kind: .info("")),
             PanelRow(id: "export", title: T.text(.exportSettings), detail: T.text(.exportSettingsDetail), symbol: "square.and.arrow.up", kind: .action(destructive: false) { [weak self] in self?.exportSettings(game) }),
             PanelRow(id: "import", title: T.text(.importSettings), detail: T.text(.importSettingsDetail), symbol: "square.and.arrow.down", kind: .action(destructive: false) { [weak self] in self?.importSettings(game) }),
@@ -611,9 +666,83 @@ extension AppModel {
                 self?.update(game) { settings in
                     settings.tuning = nil
                     settings.shaderCache = nil
+                    settings.relinkerFlags = nil
+                    settings.customRelinkerOptions = nil
+                    settings.launchOptions = nil
                 }
+                self?.optionDrafts = self?.optionDrafts.filter { !$0.key.hasSuffix(" " + game.id) } ?? [:]
             }),
         ]
+        return tuned + relinkerRows(game, settings) + launchRows(game, settings) + shared
+    }
+
+    /// What a problem with typed options says, in the launcher's language.
+    static func optionsProblemText(_ problem: OptionsProblem) -> String {
+        switch problem {
+        case .openQuote: return T.text(.optionsQuoteOpen)
+        case .launcherOption(let word): return T.format(.relinkerOptionLauncher, word)
+        case .breaksGame(let word): return T.format(.relinkerOptionBreaks, word)
+        case .hasSwitch(let word): return T.format(.relinkerOptionSwitch, word)
+        case .unknown(let word): return T.format(.relinkerOptionUnknown, word)
+        case .needsValue(let word): return T.format(.relinkerOptionValue, word)
+        case .positional(let word): return T.format(.relinkerOptionPositional, word)
+        }
+    }
+
+    /// A field of typed options: each change is checked by `set`, saved when it passes, and kept
+    /// as a draft, unsaved, with the reason under the row when it does not.
+    private func optionsRow(_ id: String, _ game: Game, title: T.Key, detail: T.Key, symbol: String, saved: String?,
+                            check: @escaping (String) -> OptionsProblem?, save: @escaping (inout GameSettings, String) -> Void) -> PanelRow {
+        let draftKey = id + " " + game.id
+        let shown = optionDrafts[draftKey] ?? saved ?? ""
+        let problem = optionDrafts[draftKey].flatMap(check)
+        let text = problem.map { T.format(.optionsNotSaved, AppModel.optionsProblemText($0)) } ?? T.text(detail) + "\n" + T.text(.customOptionsWarning)
+        var row = PanelRow(id: id, title: T.text(title), detail: text, symbol: symbol, kind: .text(shown) { [weak self] typed in
+            guard let self else { return }
+            if check(typed) != nil {
+                self.optionDrafts[draftKey] = typed
+            } else {
+                if self.optionDrafts[draftKey] != nil { self.optionDrafts[draftKey] = nil }
+                self.update(game) { save(&$0, typed) }
+            }
+        })
+        row.wraps = true
+        return row
+    }
+
+    /// Advanced → Launch: the variables and arguments the game starts with.
+    private func launchRows(_ game: Game, _ settings: GameSettings) -> [PanelRow] {
+        [
+            PanelRow(id: "launchSection", title: T.text(.sectionLaunch), kind: .info("")),
+            optionsRow("launchOptions", game, title: .launchOptions, detail: .launchOptionsDetail, symbol: "terminal", saved: settings.launchOptions,
+                       check: { var probe = GameSettings(); return probe.setLaunchOptions($0) }, save: { _ = $0.setLaunchOptions($1) }),
+        ]
+    }
+
+    /// The relinker options a player can choose for this game, used by its next rebuild. An
+    /// engine that lacks one shows why instead of the switch; the rebuild leaves it out either
+    /// way (Installer).
+    private func relinkerRows(_ game: Game, _ settings: GameSettings) -> [PanelRow] {
+        let engine = toolkit(for: game)
+        let rows = RelinkerFlag.allCases.map { flag -> PanelRow in
+            let title: T.Key
+            let detail: T.Key
+            switch flag {
+            case .traceImports:
+                title = .relinkerTraceImports
+                detail = .relinkerTraceImportsDetail
+            }
+            if let engine, !engine.supports(flag) {
+                return PanelRow(id: "relinker-" + flag.rawValue, title: T.text(title), detail: T.text(.relinkerFlagUnavailableDetail), symbol: "ladybug", kind: .info(T.text(.relinkerFlagUnavailable)))
+            }
+            return PanelRow(id: "relinker-" + flag.rawValue, title: T.text(title), detail: T.text(detail), symbol: "ladybug", kind: .toggle(settings.chosenRelinkerFlags.contains(flag)) { [weak self] value in
+                self?.update(game) { $0.setRelinkerFlag(flag, value) }
+            })
+        }
+        let custom = optionsRow("relinkerCustomOptions", game, title: .relinkerCustomOptions, detail: .relinkerCustomOptionsDetail, symbol: "hammer",
+                                saved: settings.customRelinkerOptions,
+                                check: { var probe = GameSettings(); return probe.setCustomRelinkerOptions($0) }, save: { _ = $0.setCustomRelinkerOptions($1) })
+        return [PanelRow(id: "relinkerSection", title: T.text(.sectionRelinker), kind: .info(""))] + rows + [custom]
     }
 
     /// Settings → Game Library's folders: one row each (where, and how many games or not
@@ -633,6 +762,8 @@ extension AppModel {
         }
         rows.append(PanelRow(id: "addFolder", title: T.text(.addFolder), detail: T.text(.addFolderDetail), symbol: "folder.badge.plus",
                              kind: .action(destructive: false) { [weak self] in self?.pickGamesFolder() }))
+        rows.append(PanelRow(id: "addGameFile", title: TFiles.text(.addGameFile), detail: TFiles.text(.addGameFileDetail), symbol: "doc.badge.plus",
+                             kind: .action(destructive: false) { [weak self] in self?.addGameFile() }))
         return rows
     }
 
@@ -701,6 +832,7 @@ extension AppModel {
     }
 
     func panelCommand(_ command: Command) -> Bool {
+        if backEndsTyping(command) { return true }
         if overlay == .settings, let used = settingsSearchCommand(command) { return used }
         let categories = panelCategories()
         guard !categories.isEmpty else { return false }
@@ -726,6 +858,9 @@ extension AppModel {
         focusRow(focusedRow(in: rows), in: rows)
         if !rows[panelRow].focusable, let first = rows.firstIndex(where: \.focusable) { focusRow(first, in: rows) }
         let row = rows[panelRow]
+        // About's credits: ← and → go from face to face; past the first or the last, as any other row.
+        if case .credits(let credits) = row.kind, command == .left || command == .right,
+           stepCredits(credits, by: command == .right ? 1 : -1) { return true }
         // △ on a shortcut's row clears it.
         if command == .options, row.id.hasPrefix("shortcut-"), clearShortcut(row: row.id) { return true }
         // With the pad a choice changes only while it is edited (✕ starts, ✕ or ○ end); the
@@ -930,9 +1065,43 @@ extension AppModel {
             run()
         case .keys(_, _, let capture):
             capture()
-        case .info, .text:
+        case .credits(let credits):
+            Sounds.shared.play(.select)
+            credits.open(credits.selected)
+        case .text:
+            // Select on a text row (and a click anywhere on it) puts the cursor in its field.
+            startTyping(row.id)
+            Sounds.shared.play(.select)
+        case .info:
             break
         }
+    }
+
+    /// The cursor goes into text row `id`'s field, and the focus to that row (a click on the
+    /// field itself comes here too).
+    func startTyping(_ id: String) {
+        guard typingRow != id else { return }
+        let categories = panelCategories()
+        if categories.indices.contains(panelCategory), let index = categories[panelCategory].rows.firstIndex(where: { $0.id == id }) {
+            if overlayHasCategories, !panelInRows { panelInRows = true }
+            if settingsSearchFocused { settingsSearchFocused = false }
+            if settingsTyping { settingsTyping = false }
+            focusRow(index, in: categories[panelCategory].rows)
+        }
+        typingRow = id
+    }
+
+    /// The cursor leaves row `id`'s field: the keys are the launcher's again.
+    func stopTyping(_ id: String) {
+        if typingRow == id { typingRow = nil }
+    }
+
+    /// Back while a row's field is typed in gives the keys back first, as Esc does there.
+    func backEndsTyping(_ command: Command) -> Bool {
+        guard command == .back, typingRow != nil else { return false }
+        typingRow = nil
+        Sounds.shared.play(.back)
+        return true
     }
 }
 
@@ -969,6 +1138,10 @@ struct SettingsPanel: View {
     /// Settings itself has the search field (Find players and a hub use the same screen).
     private var searchable: Bool { model.overlay == .settings }
 
+    /// The room the categories' list leaves on each side of them, in the panel's own margins, for
+    /// the focused one's glow (Glass's ice chip): a scroll view cuts what it draws at its edges.
+    static let glowRoom: CGFloat = 16
+
     var body: some View {
         let categories = model.panelCategories()
         let current = categories.indices.contains(model.panelCategory) ? categories[model.panelCategory] : nil
@@ -993,10 +1166,20 @@ struct SettingsPanel: View {
                         ScrollView(.vertical, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 6 * scale) { categoryRows(categories) }
                                 .padding(.vertical, 4 * scale)
+                                .padding(.horizontal, Self.glowRoom * scale)
                         }
-                        .onChange(of: model.panelCategory) { _, index in
-                            guard categories.indices.contains(index) else { return }
-                            withAnimation(Motion.focus) { proxy.scrollTo("category-" + categories[index].id) }
+                        .padding(.horizontal, -Self.glowRoom * scale)
+                        // By the category, not its place: a search that leaves other categories
+                        // moves the list too. To the middle, as every other list does (the ends
+                        // stay at the ends), so the selected one is whole with room around it.
+                        .onChange(of: current?.id, initial: true) { old, id in
+                            guard let id else { return }
+                            if old == id {
+                                // As Settings comes up: once the list has its rows.
+                                DispatchQueue.main.async { proxy.scrollTo("category-" + id, anchor: .center) }
+                            } else {
+                                withAnimation(Motion.focus) { proxy.scrollTo("category-" + id, anchor: .center) }
+                            }
                         }
                     }
                 }
@@ -1045,6 +1228,7 @@ struct SettingsPanel: View {
             .onTapGesture {
                 model.settingsSearchFocused = false
                 model.settingsTyping = false
+                model.typingRow = nil
                 model.panelCategory = index
                 model.panelRow = 0
                 model.panelInRows = false
@@ -1195,6 +1379,10 @@ struct RowList: View {
                         if model.rowEditor.editing != nil { model.rowEditor.stop() }
                         model.activate(row)
                     }
+                    .modifier(RowSpeech(row: row) {
+                        model.focusRow(index, in: rows)
+                        model.activate(row)
+                    })
             }
         }
         .padding(6 * scale)
@@ -1221,6 +1409,31 @@ struct RowList: View {
     }
 }
 
+/// What VoiceOver says for a row, as Windows and Linux do on these screens: its words, in one
+/// element; a value row keeps its own controls.
+struct RowSpeech: ViewModifier {
+    let row: PanelRow
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        // The title is the row's name, the detail its hint, as on Windows and Linux.
+        let hint = row.detail ?? ""
+        switch row.kind {
+        case .action:
+            content.accessibilityElement(children: .ignore).accessibilityLabel(row.title).accessibilityHint(hint)
+                .accessibilityAddTraits(.isButton).accessibilityAction(.default, action)
+        case .toggle(let on, _):
+            content.accessibilityElement(children: .ignore).accessibilityLabel(row.title).accessibilityHint(hint)
+                .accessibilityValue(T.text(on ? .on : .off))
+                .accessibilityAddTraits(.isButton).accessibilityAction(.default, action)
+        case .info:
+            content.accessibilityElement(children: .ignore).accessibilityLabel(row.title).accessibilityHint(hint)
+        default:
+            content
+        }
+    }
+}
+
 struct RowView: View {
     let row: PanelRow
     let focused: Bool
@@ -1229,13 +1442,24 @@ struct RowView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var inputMode = InputModeState.shared
     @Environment(\.scale) private var scale
-    @State private var text = ""
     @Environment(\.previewRender) private var previewRender
 
     var body: some View {
+        // The credits' faces carry the focus themselves: the row has no fill of its own.
+        if case .credits(let credits) = row.kind {
+            CreditsView(credits: credits, focused: focused)
+        } else {
+            standard
+        }
+    }
+
+    private var standard: some View {
         let foreground: Color = focused ? .black : .white
-        HStack(spacing: 14 * scale) {
-            if let person = row.person {
+        return HStack(spacing: 14 * scale) {
+            if let picture = row.picture, let image = NSImage(data: picture) {
+                Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+                    .frame(width: 44 * scale, height: 44 * scale).clipShape(RoundedRectangle(cornerRadius: 8 * scale, style: .continuous))
+            } else if let person = row.person {
                 ProfileAvatar(url: person.avatar, name: person.name, size: 30 * scale, glow: false, picture: person.picture)
                     .overlay(Circle().strokeBorder(model.accent, lineWidth: 2.5 * scale).padding(-3 * scale).opacity(person.speaking ? 1 : 0))
                     .animation(.easeOut(duration: 0.15), value: person.speaking)
@@ -1253,6 +1477,10 @@ struct RowView: View {
                         }
                     }
                     .frame(width: 30 * scale)
+            } else if row.symbol == AndroidGlyph.symbol {
+                // Android has no SF Symbol: the launcher's own sign, in the row's ink.
+                AndroidGlyph().fill(destructive && !focused ? Color(red: 1, green: 0.55, blue: 0.5) : foreground.opacity(0.85), style: FillStyle(eoFill: true))
+                    .frame(width: 20 * scale, height: 14 * scale).frame(width: 24 * scale)
             } else if let symbol = row.symbol {
                 Image(systemName: symbol).font(.system(size: 17 * scale, weight: .medium)).frame(width: 24 * scale)
                     .foregroundStyle(destructive && !focused ? Color(red: 1, green: 0.55, blue: 0.5) : foreground.opacity(0.85))
@@ -1319,19 +1547,14 @@ struct RowView: View {
             Text(value).font(.display(15 * scale, .medium)).opacity(0.7).textSelection(.enabled)
         case .keys(let sources, let capturing, _):
             KeyCaps(sources: sources, capturing: capturing, focused: focused, prompt: row.id.hasPrefix("shortcut-pad-") ? TH.text(.pressButtons) : nil)
+        case .credits:
+            EmptyView()
         case .text(let value, let set):
             if previewRender {
                 // A text field does not draw offscreen.
                 Text(value).font(.display(16 * scale, .semibold)).frame(width: 200 * scale, alignment: .trailing)
             } else {
-                TextField("", text: $text)
-                    .textFieldStyle(.plain)
-                    .font(.display(16 * scale, .semibold))
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 200 * scale)
-                    .onAppear { text = value }
-                    .onSubmit { set(text) }
-                    .onChange(of: text) { _, new in set(new) }
+                RowTextField(row: row, value: value, set: set, focused: focused)
             }
         }
     }
@@ -1413,6 +1636,54 @@ final class HoldRepeater {
             }
         }
     }
+}
+
+/// A text row's field: a box that shows where to type. Select on its row or a click anywhere on
+/// the row puts the cursor in; Return keeps what was typed and Esc gives the keys back to the
+/// launcher, as on Windows and Linux. The model says where the cursor is (AppModel.typingRow).
+struct RowTextField: View {
+    let row: PanelRow
+    let value: String
+    let set: (String) -> Void
+    let focused: Bool
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.scale) private var scale
+    @State private var text = ""
+    @FocusState private var cursor: Bool
+
+    var body: some View {
+        let typing = model.typingRow == row.id
+        let ink: Color = focused ? .black : .white
+        let box = RoundedRectangle(cornerRadius: 10 * scale, style: .continuous)
+        TextField("", text: $text)
+            .textFieldStyle(.plain)
+            .font(.display(16 * scale, .medium))
+            .foregroundStyle(ink)
+            .focused($cursor)
+            .onAppear { text = value }
+            // Changed from outside (a code cleared, a name the server tidied): shown, unless it
+            // is being typed in.
+            .onChange(of: value) { _, new in if !cursor, new != text { text = new } }
+            .onChange(of: text) { _, new in if new != value { set(new) } }
+            .onSubmit {
+                set(text)
+                model.stopTyping(row.id)
+            }
+            .onExitCommand { model.stopTyping(row.id) }
+            .onChange(of: typing, initial: true) { _, on in if cursor != on { cursor = on } }
+            .onChange(of: cursor) { _, on in
+                if on { model.startTyping(row.id) } else { model.stopTyping(row.id) }
+            }
+            .padding(.horizontal, 14 * scale)
+            .padding(.vertical, 8 * scale)
+            .background(box.fill(ink.opacity(typing ? 0.12 : 0.07)))
+            .overlay(box.strokeBorder(typing ? model.accent : ink.opacity(0.14), lineWidth: 1.5 * scale))
+            .frame(width: RowTextField.width * scale)
+            .animation(Motion.focus, value: typing)
+    }
+
+    /// Wide enough for an email address, and the row's name still fits in a side panel.
+    static let width: CGFloat = 300
 }
 
 /// A stepper's number being typed: the number and its unit, Return keeps it, Esc leaves it as

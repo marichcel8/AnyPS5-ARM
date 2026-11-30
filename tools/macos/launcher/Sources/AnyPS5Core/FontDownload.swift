@@ -56,7 +56,13 @@ public struct FontPackage: Sendable {
 
 public struct FontDownloadError: LocalizedError, Equatable {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    /// The HTTP status the server answered with, when that is the failure (DownloadRetry tries
+    /// some of them again).
+    public let status: Int?
+    public init(_ message: String, status: Int? = nil) {
+        self.message = message
+        self.status = status
+    }
     public var errorDescription: String? { message }
 }
 
@@ -68,6 +74,8 @@ public struct FontDownloads: Sendable {
 
     public let package: FontPackage
     public let folder: URL
+    /// The free bytes on the drive of a folder (FreeSpace.available); replaceable in tests.
+    public var freeSpace: @Sendable (URL) -> Int64? = { FreeSpace.available(at: $0) }
 
     public init(package: FontPackage = .notoCJK, folder: URL = FontDownloads.root.appendingPathComponent("CJK")) {
         self.package = package
@@ -138,16 +146,16 @@ public struct FontDownloads: Sendable {
                 try await ResumableDownload(url: package.url, file: partial, expected: package.size, progress: progress).run(configuration: configuration)
                 if resumable >= package.size { return }
                 if attempt == attempts { throw FontDownloadError("the download of \(package.archiveName) stopped short") }
-            } catch let error as URLError where attempt < attempts && error.code != .cancelled {
+            } catch let error where attempt < attempts && DownloadRetry.passing(error) {
                 try? await Task.sleep(for: .milliseconds(300 * attempt))
             }
         }
     }
 
-    /// Refuses to begin without room for the archive and what comes out of it.
+    /// Refuses to begin without room for the archive and what comes out of it, when the drive
+    /// says how much is free (FreeSpace reads a 0 for important usage as not saying).
     func checkSpace() throws {
-        let values = try? downloads.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        guard let free = values?.volumeAvailableCapacityForImportantUsage else { return }
+        guard let free = freeSpace(downloads) else { return }
         let needed = (package.size - resumable) + package.installedSize + (256 << 20)
         if free < needed {
             throw FontDownloadError("the fonts need \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) free; there is \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))")
@@ -197,10 +205,17 @@ final class ResumableDownload: NSObject, URLSessionDataDelegate, @unchecked Send
     private var failure: Error?
     private var continuation: CheckedContinuation<Void, Error>?
 
-    init(url: URL, file: URL, expected: Int64, progress: @escaping @Sendable (Double) -> Void) {
+    /// A redirect from https to anything else is refused (the emulator host's download, as on
+    /// Windows and Linux): a file asked for over https is never fetched in the clear.
+    let httpsOnly: Bool
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    init(url: URL, file: URL, expected: Int64, httpsOnly: Bool = false, progress: @escaping @Sendable (Double) -> Void) {
         self.url = url
         self.file = file
         self.expected = expected
+        self.httpsOnly = httpsOnly
         self.progress = progress
     }
 
@@ -210,9 +225,24 @@ final class ResumableDownload: NSObject, URLSessionDataDelegate, @unchecked Send
         if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            self.continuation = continuation
-            session.dataTask(with: request(url)).resume()
+        // The task that runs this stops the download when it is cancelled.
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let task = session.dataTask(with: request(url))
+                let stopped: Bool = lock.withLock {
+                    self.continuation = continuation
+                    self.task = task
+                    return cancelled
+                }
+                if stopped { task.cancel() }
+                task.resume()
+            }
+        } onCancel: {
+            let task: URLSessionDataTask? = lock.withLock {
+                cancelled = true
+                return self.task
+            }
+            task?.cancel()
         }
     }
 
@@ -225,6 +255,12 @@ final class ResumableDownload: NSObject, URLSessionDataDelegate, @unchecked Send
     /// GitHub sends the download on to its storage: the Range goes along.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if httpsOnly, task.originalRequest?.url?.scheme?.lowercased() == "https", newRequest.url?.scheme?.lowercased() != "https" {
+            lock.withLock { failure = FontDownloadError("the download was redirected from https to \(newRequest.url?.scheme ?? "another scheme")") }
+            completionHandler(nil)
+            task.cancel()
+            return
+        }
         var next = newRequest
         lock.withLock { if offset > 0 { next.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") } }
         completionHandler(next)
@@ -254,11 +290,11 @@ final class ResumableDownload: NSObject, URLSessionDataDelegate, @unchecked Send
                 finished = true
                 return completionHandler(.cancel)
             default:
-                throw FontDownloadError("the server answered \(status)")
+                throw FontDownloadError("the server answered \(status)", status: status)
             }
             completionHandler(.allow)
         } catch {
-            failure = error
+            failure = failure ?? error
             completionHandler(.cancel)
         }
     }
