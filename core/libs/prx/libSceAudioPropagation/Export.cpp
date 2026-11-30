@@ -986,8 +986,8 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
         ReportInfo handlerInfo = info;
         invocation.handler(&handlerInfo, invocation.userData);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(arguments);
+#if APS5_SYSV_GUEST_ARGS
+    APS5_GUEST_VA_END(arguments);
 #else
     va_end(arguments);
 #endif

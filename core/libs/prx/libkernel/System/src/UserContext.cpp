@@ -335,6 +335,10 @@ int APS5_VABI setcontext_nid_postfix(const UserUcontext* context) {
     NotImplemented_nid_no_patch("setcontext returned");
 }
 
+int SigreturnContext_nid_no_patch(const UserUcontext*) {
+    NotImplemented_nid_no_patch("sigreturn called from host code");
+}
+
 void Aps5ContextTargets_nid_no_patch(void** sigsetjmp, void** siglongjmp, void** getcontext, void** swapcontext, void** sigprocmask) {
     *sigsetjmp = reinterpret_cast<void*>(&sigsetjmp_nid_postfix);
     *siglongjmp = reinterpret_cast<void*>(&siglongjmp_nid_postfix);

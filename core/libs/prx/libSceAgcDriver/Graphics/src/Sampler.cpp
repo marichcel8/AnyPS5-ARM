@@ -11,6 +11,10 @@ namespace AgcDriver::Graphics {
 
     namespace {
 
+        void refuseSampler(bool condition, const char* reason) {
+            if (!condition) throw UnrenderableDraw(std::string("AGC graphics: ") + reason);
+        }
+
         std::array<VkComponentSwizzle, 4> Swizzles(const VkComponentMapping& mapping) {
             std::array<VkComponentSwizzle, 4> swizzles{mapping.r, mapping.g, mapping.b, mapping.a};
             for (std::size_t component = 0; component < swizzles.size(); ++component) {
@@ -61,13 +65,13 @@ namespace AgcDriver::Graphics {
         return descriptor.lodBias < -ShaderRecompiler::PipelineSpecialization::SamplerLodBiasShaderThreshold || descriptor.lodBias > ShaderRecompiler::PipelineSpecialization::SamplerLodBiasShaderThreshold;
     }
 
-    void validateSampler(const Context& context, const GuestSamplerResource& descriptor) {
+    void Sampler::Validate(const Context& context, const GuestSamplerResource& descriptor) {
         refuseSampler(!descriptor.anisotropyEnable || context.samplerAnisotropy, "guest sampler descriptor requests anisotropic filtering which the device does not support");
         refuseSampler(descriptor.maxAnisotropy <= context.limits.maxSamplerAnisotropy, "guest sampler descriptor requests an anisotropy ratio beyond the device limit");
-        refuseSampler(!(descriptor.unnormalizedCoordinates && descriptor.compareEnable), "guest sampler descriptor with unnormalized coordinates enables depth comparison, which is not implemented");
+        Require(ShaderAppliesLodBias(descriptor) || (descriptor.lodBias >= -context.limits.maxSamplerLodBias && descriptor.lodBias <= context.limits.maxSamplerLodBias), "guest sampler descriptor requests a LOD bias beyond the device limit");
         const auto mirrorsOnce = [](VkSamplerAddressMode mode) { return mode == VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE; };
         Require(context.samplerMirrorClampToEdge || !(mirrorsOnce(descriptor.addressModeU) || mirrorsOnce(descriptor.addressModeV) || mirrorsOnce(descriptor.addressModeW)), "guest sampler descriptor uses a mirror-once clamp mode which the device does not support");
-        Require(!(descriptor.unnormalizedCoordinates && descriptor.compareEnable), "guest sampler descriptor with unnormalized coordinates enables depth comparison, which is not implemented");
+        refuseSampler(!(descriptor.unnormalizedCoordinates && descriptor.compareEnable), "guest sampler descriptor with unnormalized coordinates enables depth comparison, which is not implemented");
         Require(descriptor.borderColor != VK_BORDER_COLOR_FLOAT_CUSTOM_EXT || context.customBorderColor, "guest sampler descriptor reads a border color table entry, which needs VK_EXT_custom_border_color with customBorderColorWithoutFormat");
         if (descriptor.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE_EXT) {
             refuseSampler(context.samplerFilterMinmax, "guest sampler descriptor uses a min or max reduction which the device does not support");

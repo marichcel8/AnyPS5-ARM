@@ -479,13 +479,13 @@ std::size_t publishUnits(const std::shared_ptr<UnitShadow>& shadow, std::uint64_
                 copied = true;
             }
             shadow->published[unit] = 1;
-            ++ended;
             if (!copied) continue;
             slab->lastUse = Recorder::Presents();
             ++units;
         }
-        shadow->liveUnits -= ended;
-        if (ended != 0) liveChanged();
+        const auto liveBefore = shadow->liveUnits;
+        Recount(registry, *shadow);
+        if (shadow->liveUnits != liveBefore) liveChanged();
     }
     if (units == 0) return 0;
     Stats().published[static_cast<std::size_t>(reason)].fetch_add(1, std::memory_order_relaxed);

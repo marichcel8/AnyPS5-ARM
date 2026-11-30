@@ -115,7 +115,11 @@ bool GreaterEqual(Packed2d first, Packed2d second) { return _mm_ucomige_sd(first
 
 template<typename TVector>
 void ForceEvaluation(TVector value) {
+#if defined(__x86_64__)
     asm volatile("" : : "x"(value));
+#else
+    asm volatile("" : : "m"(value));
+#endif
 }
 
 Packed4f LastMaximum(Packed4f value, Packed4f current) {

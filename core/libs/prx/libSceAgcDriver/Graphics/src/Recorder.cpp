@@ -1777,7 +1777,7 @@ void Recorder::Activate() {
         labelTableOwner = this;
     }
     GuestMemory::SetFlushHook(&FlushForAccess);
-    GuestArena::GuestArenaSetHostWriteHook_nid_postfix(&FlushForHostWrite);
+    GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(&FlushForHostWrite);
 }
 
 std::optional<Recorder::LabelHit> Recorder::LookupLabel(std::uint64_t address, std::size_t bytes, std::uint64_t afterStamp, LabelRefusal* refusal) {
@@ -4243,6 +4243,17 @@ void Recorder::OnWriteComplete(std::uint64_t address, std::size_t bytes, std::fu
     holder->completions.push_back(std::move(action));
     ++holder->writeBackCompletionCount;
     writeBackCompletions.fetch_add(1, std::memory_order_acq_rel);
+}
+
+bool Recorder::WrittenSince(std::uint64_t address, std::size_t bytes, std::uint64_t serial) const {
+    if (recentWriteSerial == serial) return false;
+    if (recentWriteSerial - serial >= RecentWrites) return true;
+    const auto end = address + bytes;
+    for (auto at = serial + 1; at <= recentWriteSerial; ++at) {
+        const auto& write = recentWrites[at % RecentWrites];
+        if (write.begin < end && address < write.end) return true;
+    }
+    return false;
 }
 
 bool Recorder::noteWrite(std::uint64_t address, std::size_t bytes, bool ownLabel, int value, std::int64_t word) {

@@ -1882,6 +1882,16 @@ void redirectIndicesPastRecords(const Context& context, const State& state, cons
     inputs.maxIndex = *highest + draw.firstVertex;
 }
 
+bool autoRangeFits(std::uint32_t first, std::uint32_t count) {
+    return count == 0 || first <= std::numeric_limits<std::uint32_t>::max() - (count - 1u);
+}
+
+bool indexAliasesColor(const State& state, const Pm4::DrawParameters& draw, std::uint64_t indexBytes) {
+    if (!draw.indexed || !state.hasColorTarget || !indexBytes || !state.color.bytes) return false;
+    const auto target = state.color.MemoryAddress();
+    return draw.indexAddress <= target ? target - draw.indexAddress < indexBytes : draw.indexAddress - target < state.color.bytes;
+}
+
 struct DrawPlan {
     bool nothing = false;
     std::uint64_t indexBytes = 0;
@@ -1895,6 +1905,7 @@ struct DrawPlan {
     bool candidate = false;
     bool keyed = false;
     const ResourceCache::Key* contentKey = nullptr;
+    const ShaderRecompiler::RecompileResult* emulatedMesh = nullptr;
     const VertexInputLayout& VertexLayout() const { return retainedVertexInput != nullptr ? *retainedVertexInput : vertexInput; }
 };
 
@@ -3238,7 +3249,7 @@ void pushMeshBuffers(const Context& context, VkCommandBuffer commands, VkPipelin
     context.Resolved(&DeviceFunctions::cmdPushDescriptorSet, "vkCmdPushDescriptorSetKHR")(commands, bindPoint, layout, ShaderRecompiler::MeshEmulationDescriptorSet, static_cast<std::uint32_t>(writes.size()), writes.data());
 }
 
-std::array<VkBuffer, 3> recordMeshEmulation(const Context& context, VkCommandBuffer commands, Recorder& recorder, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, const DrawInputs& inputs, const RecordedDraw& record, const ShaderResources& resources, const std::shared_ptr<ShaderResources::DrawBindings>& drawBindings, const std::shared_ptr<Buffer>& meshArguments, const std::function<void(std::uint32_t)>& countBarrier) {
+std::array<VkBuffer, 3> recordMeshEmulation(const Context& context, VkCommandBuffer commands, Recorder& recorder, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, const DrawInputs& inputs, const BorrowedDraw& record, const ShaderResources& resources, const std::shared_ptr<ShaderResources::DrawBindings>& drawBindings, const std::shared_ptr<Buffer>& meshArguments, const std::function<void(std::uint32_t)>& countBarrier) {
     Require(record.pipeline->EmulatesMesh(), "an emulated mesh draw got a pipeline without its compute stage");
     const auto slots = ShaderRecompiler::EmulatedMeshSlots(*state.stages.mesh);
     const auto groups = static_cast<std::uint64_t>(inputs.meshGroups) * draw.instanceCount;
@@ -5507,7 +5518,8 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
     if (const auto rewrite = rewriteLastProvokingVertex(context, state, draw, shaders)) {
         prepared.rewrite = &*rewrite;
         if (prepareDraw(context, rewrite->state, rewrite->draw, shaders, snapshots, prepared)) recordPreparedDraw(context, rewrite->state, rewrite->draw, shaders, prepared);
-        return;
+        keepHeldSpace(prepared);
+        return prepared.inputs.result;
     }
     prepared.recipeOut = recipeOut;
     prepared.trace = trace;

@@ -307,6 +307,10 @@ public:
     static constexpr std::int16_t ReachValue = -2;
     void NotePendingReach(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges);
     bool PendingWriteOverlaps(std::uint64_t address, std::size_t bytes) const;
+    // Pending write notes by serial: WrittenSince tells whether a note made after `serial` overlaps the
+    // range (also when the last notes kept no longer reach back that far).
+    std::uint64_t WriteNoteSerial() const { return recentWriteSerial; }
+    bool WrittenSince(std::uint64_t address, std::size_t bytes, std::uint64_t serial) const;
     bool PendingStoreOverlaps(std::uint64_t address, std::size_t bytes) const;
     // Whether no unfinished batch writes the range any more: no open-batch overlap, and every
     // overlapping in-flight batch's fence has signaled (its in-place GPU stores are final in host
@@ -807,6 +811,9 @@ private:
         std::uint64_t sampleBatch = 0;
         std::vector<SampleSegment> foldedSamples;
         VkCommandBuffer commands = VK_NULL_HANDLE;
+        // Transfers that depend on no earlier command of the batch (PrologueCommands), submitted ahead
+        // of `commands` behind one barrier, so that recording them leaves an open render pass open.
+        VkCommandBuffer prologue = VK_NULL_HANDLE;
         CommandState graphicsState;
         VkFence fence = VK_NULL_HANDLE;
         std::vector<std::shared_ptr<void>> kept;
@@ -1083,6 +1090,14 @@ private:
     // `ownLabel`: the range is a label's own store (NoteLabel, AfterCompletions), which does not
     // overwrite the table entries it covers; any other range flags them (table mutex, briefly).
     bool noteWrite(std::uint64_t address, std::size_t bytes, bool ownLabel = false, int value = -1, std::int64_t word = -1);
+    struct RecentWrite {
+        std::uint64_t begin = 0;
+        std::uint64_t end = 0;
+        std::uint64_t serial = 0;
+    };
+    static constexpr std::size_t RecentWrites = 64;
+    std::array<RecentWrite, RecentWrites> recentWrites{};
+    std::uint64_t recentWriteSerial = 0;
     void notePendingRanges(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges, int value);
     std::uint64_t newestNote(std::uint64_t address, std::size_t bytes, bool reach) const;
     // Appends one range to `batch` (open or in flight) and publishes the snapshot if needed.

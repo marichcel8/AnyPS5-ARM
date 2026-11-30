@@ -300,8 +300,8 @@ void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t por
     for (const Audio3dReportSlot& slot : slots) {
         if (slot.handler != nullptr) slot.handler(&report, slot.user_data);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(arguments);
+#if APS5_SYSV_GUEST_ARGS
+    APS5_GUEST_VA_END(arguments);
 #else
     va_end(arguments);
 #endif

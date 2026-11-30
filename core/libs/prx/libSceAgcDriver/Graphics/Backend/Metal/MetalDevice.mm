@@ -3974,12 +3974,12 @@ auto VulkanDevice::PreparePhaseMs(const PreparedDispatch&) -> std::span<const do
     return std::span<const double, 5>(zeros);
 }
 
-auto VulkanDevice::Dispatch(const ShaderRecompiler::RecompileResult& shader, std::uint32_t x, std::uint32_t y, std::uint32_t z, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::uint64_t, std::shared_ptr<PreparedDispatch>, std::shared_ptr<const Recipe>*, std::optional<std::pair<std::uint64_t, std::size_t>>) -> void {
+auto VulkanDevice::Dispatch(const ShaderRecompiler::RecompileResult& shader, std::uint32_t x, std::uint32_t y, std::uint32_t z, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::uint64_t, std::shared_ptr<PreparedDispatch>, std::shared_ptr<const Recipe>*, std::optional<std::pair<std::uint64_t, std::size_t>>, const std::vector<ShaderRecompiler::RegisteredImageView>*, std::optional<std::uint64_t>) -> void {
     ShaderRecompiler::RuntimeAbi::RequireVersion(shader.runtimeAbiVersion);
     state->dispatch(shader, x, y, z, snapshots);
 }
 
-auto VulkanDevice::DispatchIndirect(const ShaderRecompiler::RecompileResult& shader, std::uint64_t arguments, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::uint64_t, std::shared_ptr<PreparedDispatch>, std::shared_ptr<const Recipe>*, const std::array<std::uint32_t, 3>&) -> IndirectOutcome {
+auto VulkanDevice::DispatchIndirect(const ShaderRecompiler::RecompileResult& shader, std::uint64_t arguments, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::uint64_t, std::shared_ptr<PreparedDispatch>, std::shared_ptr<const Recipe>*, const std::array<std::uint32_t, 3>&, const std::vector<ShaderRecompiler::RegisteredImageView>*, std::optional<std::uint64_t>) -> IndirectOutcome {
     ShaderRecompiler::RuntimeAbi::RequireVersion(shader.runtimeAbiVersion);
     const auto started = std::chrono::steady_clock::now();
     WaitIdle();
@@ -4009,9 +4009,10 @@ auto VulkanDevice::NoteRecipe(RecipeEvent, RecipeKind) -> void {}
 
 auto VulkanDevice::NoteDrawRecipeMiss(DrawRecipePrecheck) -> void {}
 
-auto VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParameters& draw, std::span<const Graphics::CompiledShader> shaders, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::shared_ptr<const DrawRecipe>*, const DrawTraceContext*) -> void {
+auto VulkanDevice::Draw(const Graphics::State& graphics, const Pm4::DrawParameters& draw, std::span<const Graphics::CompiledShader> shaders, std::span<const Graphics::GuestMemorySnapshot> snapshots, std::shared_ptr<const DrawRecipe>*, const DrawTraceContext*, std::uint64_t, const std::vector<std::uint32_t>*, std::optional<std::uint64_t>) -> Graphics::DrawResult {
     for (const auto& shader : shaders) ShaderRecompiler::RuntimeAbi::RequireVersion(shader.program->runtimeAbiVersion);
     state->draw(graphics, draw, shaders, snapshots);
+    return Graphics::DrawResult::Handled;
 }
 
 auto VulkanDevice::KnownDrawRejection(const Graphics::State& graphics, std::span<const Graphics::CompiledShader> shaders) const -> std::optional<std::string> { return DrawRejection(graphics, shaders); }
