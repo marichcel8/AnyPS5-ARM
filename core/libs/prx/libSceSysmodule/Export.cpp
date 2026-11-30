@@ -228,12 +228,11 @@ void SetSysmoduleLibcForLibkernelSources_nid_no_patch(KernelModule (*loader)(con
 extern "C" {
 
 int APS5_VABI sceSysmoduleGetModuleInfoForUnwind(std::uint64_t addr, int flags, ModuleInfoForUnwind* info) {
-    (void)flags;
     if (!info) {
         throw std::runtime_error("sceSysmoduleGetModuleInfoForUnwind: null info");
     }
     ModuleInfoForUnwind localInfo{};
-    if (!fillModuleInfoForUnwind(addr, &localInfo)) {
+    if (!fillModuleInfoForUnwind(addr, flags, &localInfo)) {
         throw std::runtime_error("sceSysmoduleGetModuleInfoForUnwind: address not found");
     }
     const int savedErrno = errno;
