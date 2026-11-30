@@ -30,8 +30,10 @@ if(ANYPS5_GPU_BACKEND STREQUAL "Vulkan")
     endforeach()
 endif()
 
-target_sources(agc_driver_bda_device_tests PRIVATE tests/ColorTransferTests.cpp)
-target_include_directories(agc_driver_bda_device_tests PRIVATE ${agcTextureDetileGeneratedRoot})
+if(TARGET agc_driver_bda_device_tests)
+    target_sources(agc_driver_bda_device_tests PRIVATE tests/ColorTransferTests.cpp)
+    target_include_directories(agc_driver_bda_device_tests PRIVATE ${agcTextureDetileGeneratedRoot})
+endif()
 
 if(TARGET agc_driver_visual_test)
     target_sources(agc_driver_visual_test PRIVATE Execution/src/DisplayBuffer.cpp)

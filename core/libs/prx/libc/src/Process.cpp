@@ -1,11 +1,14 @@
 #include "prx/libc/include/Api.hpp"
 #include <csignal>
-#include <cstddef>
+#include "prx/libc/include/HostThread.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cerrno>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
@@ -19,6 +22,8 @@
 #include <atomic>
 #include <chrono>
 #include <stdexcept>
+#include <system_error>
+#include "prx/libc/include/ChildProcesses.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "prx/libc/include/RunReport.hpp"
 
@@ -74,7 +79,7 @@ extern "C" void LibcLogExit_nid_no_patch(const char* how, int code, void* caller
 extern "C" void LibcRequestExit_nid_postfix(int code) {
     if (exitRequested.exchange(true)) return;
     LibcRequestShutdown_nid_postfix();
-    std::thread([code] { LibcExitWithoutHandlers_nid_no_patch(code); }).detach();
+    Libc::StartHostThread([code] { LibcExitWithoutHandlers_nid_no_patch(code); }).detach();
 }
 
 extern "C" [[noreturn]] void LibcAwaitExit_nid_postfix() {
@@ -216,6 +221,10 @@ void LibcStartExit_nid_postfix() {
     StartExit();
 }
 
+bool LibcExitStarted_nid_no_patch() {
+    return exitStarted.load();
+}
+
 [[noreturn]] void LibcExit_nid_no_patch(int code) {
     StartExit();
 #ifdef __APPLE__
@@ -341,6 +350,7 @@ struct ChildProcess {
 
 std::mutex childProcessMutex;
 std::vector<ChildProcess> childProcesses;
+ChildProcessTimes reapedChildProcessTimes{};
 
 int ChildProcessWaitStatus(DWORD code) {
     switch (code) {
@@ -363,7 +373,12 @@ extern "C" void RegisterChildProcess_nid_no_patch(std::int32_t processId, std::i
     childProcesses.push_back({processId, processHandle});
 }
 
-extern "C" std::int64_t WaitChildProcess_nid_no_patch(std::int32_t processId, unsigned options, int* status) {
+extern "C" ChildProcessTimes GetReapedChildProcessTimes_nid_no_patch() {
+    std::lock_guard lock(childProcessMutex);
+    return reapedChildProcessTimes;
+}
+
+extern "C" std::int64_t WaitChildProcess_nid_no_patch(std::int32_t processId, unsigned options, int* status, ChildProcessTimes* times) {
     const bool noWait = (options & 1u) != 0;
     const auto matches = [&](const ChildProcess& child) { return processId <= 0 || child.processId == processId; };
     {
@@ -384,6 +399,21 @@ extern "C" std::int64_t WaitChildProcess_nid_no_patch(std::int32_t processId, un
                 if (!GetExitCodeProcess(handle, &code)) {
                     *__error_nid_postfix() = 14;
                     return -1;
+                }
+                FILETIME creation{};
+                FILETIME exitTime{};
+                FILETIME kernel{};
+                FILETIME user{};
+                if (GetProcessTimes(handle, &creation, &exitTime, &kernel, &user)) {
+                    const ChildProcessTimes childTimes{
+                        (static_cast<std::uint64_t>(user.dwHighDateTime) << 32) | user.dwLowDateTime,
+                        (static_cast<std::uint64_t>(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime,
+                    };
+                    reapedChildProcessTimes.user += childTimes.user;
+                    reapedChildProcessTimes.kernel += childTimes.kernel;
+                    if (times != nullptr) *times = childTimes;
+                } else if (times != nullptr) {
+                    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "wait4: GetProcessTimes failed");
                 }
                 encoded = ChildProcessWaitStatus(code);
                 CloseHandle(handle);

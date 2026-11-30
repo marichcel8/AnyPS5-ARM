@@ -69,6 +69,7 @@ constexpr FormatInfo kFormats[] = {
     entry(132, PixelFormat::RGB9E5Float, 4),
     entry(133, PixelFormat::B5G6R5Unorm, 2),
     entry(134, PixelFormat::BGR5A1Unorm, 2),
+    entry(135, PixelFormat::BGR5A1Unorm, 2, false, TextureTransform::Rotate1_5_5_5),
     entry(136, PixelFormat::ABGR4Unorm, 2, false, TextureTransform::None, 0, true, SwapRedBlue),
     block(169, PixelFormat::BC1RGBA, 8),
     block(170, PixelFormat::BC1RGBASrgb, 8, true),
@@ -116,9 +117,11 @@ TextureSwizzle guestChannel(std::uint32_t guestFormat, TextureSwizzle component)
     constexpr std::array<TextureSwizzle, 4> bgrb{TextureSwizzle::Blue, TextureSwizzle::Green, TextureSwizzle::Red, TextureSwizzle::Blue};
     constexpr std::array<TextureSwizzle, 4> bgra{TextureSwizzle::Blue, TextureSwizzle::Green, TextureSwizzle::Red, TextureSwizzle::Alpha};
     constexpr std::array<TextureSwizzle, 4> argb{TextureSwizzle::Alpha, TextureSwizzle::Red, TextureSwizzle::Green, TextureSwizzle::Blue};
+    constexpr std::array<TextureSwizzle, 4> abgr{TextureSwizzle::Alpha, TextureSwizzle::Blue, TextureSwizzle::Green, TextureSwizzle::Red};
     switch (guestFormat) {
         case 133: return bgrb[index];
         case 134: return bgra[index];
+        case 135: return abgr[index];
         case 136: return argb[index];
         case 43: return bgra[index];
         default: return component;

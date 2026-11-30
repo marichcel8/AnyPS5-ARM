@@ -1,8 +1,10 @@
 #include "prx/libSceVideoOut/include/DisplayWindow.hpp"
 #include "prx/libSceVideoOut/include/StatsOverlay.hpp"
 #include "prx/libSceVideoOut/include/Telemetry.hpp"
+#include "prx/libSceVideoOut/include/WindowTitleUpdate.hpp"
 #include "prx/libSceAgcDriver/Execution/include/AspectFit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
+#include "prx/libSceMouse/include/MouseState.hpp"
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "Decoder/Png.hpp"
 #include "SDL_vulkan.h"
@@ -12,7 +14,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -70,6 +71,36 @@ void applyAppIcon(SDL_Window* window) {
     SDL_FreeSurface(icon);
 }
 
+class SdlHostWindow final : public IHostFullscreenWindow {
+public:
+    explicit SdlHostWindow(SDL_Window* window) : window(window) {}
+
+    bool IsFullscreen() const override {
+        return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    }
+
+    void SetFullscreen(bool fullscreen) override {
+        require(SDL_SetWindowFullscreen(window, fullscreen ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u) == 0, SDL_GetError());
+    }
+
+    HostWindowSize Size() const override {
+        HostWindowSize size;
+        SDL_GetWindowSize(window, &size.width, &size.height);
+        return size;
+    }
+
+    void SetSize(HostWindowSize size) override {
+        SDL_SetWindowSize(window, size.width, size.height);
+    }
+
+    void ShowCursor(bool show) override {
+        require(SDL_ShowCursor(show ? SDL_ENABLE : SDL_DISABLE) >= 0, SDL_GetError());
+    }
+
+private:
+    SDL_Window* window;
+};
+
 #ifdef _WIN32
 constexpr UINT_PTR DisplayWindowSubclassId = 0x41505335u;
 #endif
@@ -96,6 +127,10 @@ void DisplayWindow::create(std::uint32_t sourceWidth, std::uint32_t sourceHeight
     const auto boundsHeight = static_cast<std::uint32_t>(static_cast<std::uint64_t>(usable.h) * percent / 100);
     const auto initialSize = AgcDriver::ComputeContainSize_nid_postfix(sourceWidth, sourceHeight, boundsWidth, boundsHeight, true);
     require(initialSize.width >= DisplayWindowMinimumWidth && initialSize.height >= DisplayWindowMinimumHeight, "initial window extent is smaller than the minimum");
+    const char* fullscreenSetting = std::getenv("ANYPS5_FULLSCREEN");
+    bool unrecognizedFullscreen = false;
+    const auto fullscreenMode = ParseHostFullscreenMode(fullscreenSetting, &unrecognizedFullscreen);
+    if (unrecognizedFullscreen) std::fprintf(stderr, "%s\n", HostFullscreenWarning(fullscreenSetting).c_str());
     const auto title = GetAppTitle_nid_postfix();
 #ifdef ANYPS5_GPU_BACKEND_METAL
     constexpr Uint32 GpuWindowFlag = SDL_WINDOW_METAL;
@@ -117,6 +152,10 @@ void DisplayWindow::create(std::uint32_t sourceWidth, std::uint32_t sourceHeight
     SDL_SetWindowMinimumSize(window, static_cast<int>(DisplayWindowMinimumWidth), static_cast<int>(DisplayWindowMinimumHeight));
     applyAppIcon(window);
     installSubclass();
+    hostWindow = std::make_unique<SdlHostWindow>(window);
+    fullscreen = std::make_unique<HostFullscreenState>(*hostWindow);
+    fullscreen->Adopt(fullscreenMode, HostWindowSize{static_cast<int>(initialSize.width), static_cast<int>(initialSize.height)});
+    if (fullscreenMode == HostFullscreenMode::Windowed && WindowModeStartsBorderless(std::getenv("ANYPS5_WINDOW_MODE"))) enterBorderless();
 }
 
 void DisplayWindow::updateAspectRatio(std::uint32_t sourceWidth, std::uint32_t sourceHeight) {
@@ -126,9 +165,13 @@ void DisplayWindow::updateAspectRatio(std::uint32_t sourceWidth, std::uint32_t s
 
 void DisplayWindow::Destroy() noexcept {
     if (window == nullptr) return;
+    if (fullscreen) fullscreen->Release();
+    fullscreen.reset();
+    hostWindow.reset();
     removeSubclass();
     SDL_DestroyWindow(window);
     window = nullptr;
+    borderless = false;
 }
 
 SDL_Window* DisplayWindow::Handle() const {
@@ -136,9 +179,50 @@ SDL_Window* DisplayWindow::Handle() const {
 }
 
 void DisplayWindow::ToggleFullscreen() {
-    require(window != nullptr, "window must exist before toggling fullscreen");
-    const auto flags = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0 ? 0u : static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP);
-    require(SDL_SetWindowFullscreen(window, flags) == 0, SDL_GetError());
+    require(window != nullptr && fullscreen != nullptr, "window must exist before toggling fullscreen");
+    if (borderless) leaveBorderless();
+    fullscreen->Toggle();
+    fullscreen->Refresh(MouseIsOpen_nid_no_patch());
+}
+
+void DisplayWindow::ToggleBorderless() {
+    require(window != nullptr && fullscreen != nullptr, "window must exist before toggling borderless");
+    if (borderless) {
+        leaveBorderless();
+    } else {
+        if (hostWindow->IsFullscreen()) fullscreen->Toggle();
+        enterBorderless();
+    }
+    fullscreen->Refresh(MouseIsOpen_nid_no_patch());
+}
+
+void DisplayWindow::enterBorderless() {
+    const auto displayIndex = SDL_GetWindowDisplayIndex(window);
+    require(displayIndex >= 0, SDL_GetError());
+    SDL_Rect bounds{};
+    require(SDL_GetDisplayBounds(displayIndex, &bounds) == 0, SDL_GetError());
+    const auto cover = BorderlessCoverRect(HostWindowRect{bounds.x, bounds.y, bounds.w, bounds.h});
+    require(cover.has_value(), "display extent must be positive");
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    SDL_GetWindowPosition(window, &x, &y);
+    SDL_GetWindowSize(window, &width, &height);
+    windowedRect = HostWindowRect{x, y, width, height};
+    SDL_SetWindowBordered(window, SDL_FALSE);
+    SDL_SetWindowPosition(window, cover->x, cover->y);
+    SDL_SetWindowSize(window, cover->width, cover->height);
+    borderless = true;
+}
+
+void DisplayWindow::leaveBorderless() {
+    SDL_SetWindowBordered(window, SDL_TRUE);
+    if (windowedRect.width > 0 && windowedRect.height > 0) {
+        SDL_SetWindowSize(window, windowedRect.width, windowedRect.height);
+        SDL_SetWindowPosition(window, windowedRect.x, windowedRect.y);
+    }
+    borderless = false;
 }
 
 void DisplayWindow::DrawableSize(std::uint32_t& width, std::uint32_t& height) const {
@@ -168,15 +252,19 @@ void DisplayWindow::UpdateTitle() {
     frameNum++;
     fpsFrames++;
     const double elapsed = std::chrono::duration<double>(now - fpsStart).count();
+    bool fpsWindowClosed = false;
     if (elapsed >= 2.0) {
         currentFps = static_cast<double>(fpsFrames) / elapsed;
         fpsStart = now;
         fpsFrames = 0;
+        fpsWindowClosed = true;
     }
-    char text[160];
-    std::snprintf(text, sizeof(text), "%s | FPS: %.2f (%llu)", title.value, currentFps, static_cast<unsigned long long>(frameNum));
-    SDL_SetWindowTitle(window, text);
-    StatsOverlay::Present(window);
+    if (WindowTitleUpdate::ShouldPush(frameNum, fpsWindowClosed)) {
+        char text[160];
+        std::snprintf(text, sizeof(text), "%s | FPS: %.2f (%llu)", title.value, currentFps, static_cast<unsigned long long>(frameNum));
+        SDL_SetWindowTitle(window, text);
+    }
+    if (fullscreen) fullscreen->Refresh(MouseIsOpen_nid_no_patch());
     if (auto* telemetry = VideoOutTelemetry::Instance(); telemetry != nullptr && (frameNum == 1 || frameNum % 30 == 0)) telemetry->EmitPresent(frameNum, currentFps);
 }
 
@@ -204,6 +292,7 @@ void DisplayWindow::removeSubclass() noexcept {
 
 void DisplayWindow::applyAspectRatio(void* hwnd, std::uintptr_t edge, void* rect) const {
 #ifdef _WIN32
+    if (AgcDriver::PresentationStretches_nid_postfix()) return;
     require(aspectWidth != 0 && aspectHeight != 0, "source extent must be non-zero during resize");
     RECT windowBounds{};
     RECT clientBounds{};

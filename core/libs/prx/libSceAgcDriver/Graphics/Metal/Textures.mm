@@ -427,7 +427,7 @@ void TextureManager::EncodeWriteback(void* computeEncoder, const TextureHandle& 
     auto* object = static_cast<Object*>(handle.object);
     if (object == nullptr) throw std::runtime_error("AGC graphics: texture writeback needs a texture");
     const auto& format = *object->format;
-    if ((format.transform != TextureTransform::None && format.transform != TextureTransform::Repack101111) || format.blockCompressed) throw std::runtime_error("AGC graphics: this texture format cannot be written back to guest memory on Metal");
+    if ((format.transform != TextureTransform::None && format.transform != TextureTransform::Repack101111 && format.transform != TextureTransform::Rotate1_5_5_5) || format.blockCompressed) throw std::runtime_error("AGC graphics: this texture format cannot be written back to guest memory on Metal");
     if (object->info.kind == TextureKind::Tex1D || object->info.kind == TextureKind::Tex1DArray) throw std::runtime_error("AGC graphics: 1D texture writeback is not modeled on Metal");
     if (object->info.kind == TextureKind::Tex2DMsaa) {
         const auto samples = object->info.samples;

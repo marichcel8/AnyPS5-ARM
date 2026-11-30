@@ -8,6 +8,10 @@
 
 namespace ShaderRecompiler {
 
+// The cache key asks whether NaN speculation is suppressed; the translator that answers is not linked here.
+bool NanSpeculationSuppressed(std::uint64_t) { return false; }
+
+
 bool DebugProbeActive() { return false; }
 bool RayTracingStrict() { return false; }
 bool RayTracingMiss() { return false; }

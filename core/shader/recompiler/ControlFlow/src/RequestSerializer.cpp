@@ -245,7 +245,7 @@ ConservativeZExport readConservativeZExport(Reader& reader) {
 
 ColorExportPacking readColorExportPacking(Reader& reader) {
     const auto value = reader.ReadU8();
-    if (value > static_cast<std::uint8_t>(ColorExportPacking::UintClamp16)) {
+    if (value > static_cast<std::uint8_t>(ColorExportPacking::UintMask10_10_10_2)) {
         throw std::runtime_error("RequestSerializer: invalid ColorExportPacking value");
     }
     return static_cast<ColorExportPacking>(value);
@@ -352,7 +352,16 @@ void writePixelInfo(Writer& writer, const ShaderPixelStageInfo& info) {
     writer.WriteBool(info.stencilRefExportEnable);
     writer.WriteU8(static_cast<std::uint8_t>(info.rasterPrimitive));
     writer.WriteBool(info.layerExported);
-    writer.WriteU8(info.ditheredAlphaToCoverage ? (info.ditheredAlphaSamples == 2u ? 2u : 1u) : 0u);
+    std::uint8_t dither = info.ditheredAlphaToCoverage ? (info.ditheredAlphaSamples == 2u ? 2u : 1u) : 0u;
+    if (info.singleSampleDither != SingleSampleDither::None) {
+        if (!info.alphaToCoverage || !info.ditheredAlphaToCoverage || info.ditheredAlphaSamples != 1u) throw std::runtime_error("RequestSerializer: invalid single-sample alpha-to-coverage");
+        if (info.singleSampleDither == SingleSampleDither::E701) dither = 3u;
+        else if (info.singleSampleDither == SingleSampleDither::Rounded18701) dither = 4u;
+        else throw std::runtime_error("RequestSerializer: invalid single-sample dither mode");
+    } else if (info.ditheredAlphaToCoverage && info.ditheredAlphaSamples != 2u && info.ditheredAlphaSamples != 8u) {
+        throw std::runtime_error("RequestSerializer: invalid dithered alpha-to-coverage sample count");
+    }
+    writer.WriteU8(dither);
     writer.WriteBool(info.frontFaceAllBits);
     writer.WriteU8(info.quadPixelMask);
     for (const std::uint16_t mask : info.quadSampleMask) writer.WriteU32(mask);
@@ -448,9 +457,10 @@ ShaderPixelStageInfo readPixelInfo(Reader& reader, std::uint32_t version) {
     if (version >= 23u) info.layerExported = reader.ReadBool();
     if (version >= 25u) {
         const auto dither = reader.ReadU8();
-        if (dither > (version >= 47u ? 2u : 1u)) throw std::runtime_error("RequestSerializer: invalid alpha-to-coverage dither value");
+        if (dither > (version >= 63u ? 4u : version >= 47u ? 2u : 1u)) throw std::runtime_error("RequestSerializer: invalid alpha-to-coverage dither value");
         info.ditheredAlphaToCoverage = dither != 0u;
-        info.ditheredAlphaSamples = dither == 2u ? 2u : 8u;
+        info.ditheredAlphaSamples = dither >= 3u ? 1u : dither == 2u ? 2u : 8u;
+        info.singleSampleDither = dither == 3u ? SingleSampleDither::E701 : dither == 4u ? SingleSampleDither::Rounded18701 : SingleSampleDither::None;
     }
     if (version >= 27u) info.frontFaceAllBits = reader.ReadBool();
     if (version >= 28u) info.quadPixelMask = reader.ReadU8();
@@ -802,6 +812,10 @@ SpirvTarget readSpirvTarget(Reader& reader, DeserializedRequest& result) {
     return target;
 }
 
+// Request version of the fork's extension: upstream's version 64 plus the Metal request, subgroup
+// stages and mesh-as-compute target fields.
+constexpr std::uint32_t ForkRequestVersion = 1000u;
+
 void writeMslTarget(Writer& writer, const MslTarget& target) {
     writer.WriteU32(target.metalVersion);
     writer.WriteU32(target.simdgroupSize);
@@ -970,7 +984,8 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     std::string buffer;
     Writer writer(buffer);
     writer.WriteU32(0x41505335u);
-    writer.WriteU32(request.backend == ShaderBackendKind::Msl ? 57u : 56u);
+    const bool forkFields = request.backend == ShaderBackendKind::Msl || request.target.subgroupStages != 0xffffffffu || request.target.meshAsCompute;
+    writer.WriteU32(forkFields ? ForkRequestVersion : 64u);
     writeShaderBinary(writer, request.shader);
     writeGuestContext(writer, request.context);
     writeSpirvTarget(writer, request.target);
@@ -1017,12 +1032,23 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     writer.WriteBool(request.target.shaderImageMinLod);
     writer.WriteBool(request.target.float16WidenNans);
     writer.WriteBool(request.target.float16NarrowNans);
-    writer.WriteU32(request.target.subgroupStages);
-    writer.WriteBool(request.target.meshAsCompute);
-    if (request.backend == ShaderBackendKind::Msl) {
-        writer.WriteU8(static_cast<std::uint8_t>(request.backend));
-        writeMslTarget(writer, request.msl);
+    if (request.context.compute.has_value()) {
+        writer.WriteU32(request.context.compute->granulatedVgprCount);
+        writer.WriteU32(request.context.compute->sharedVgprBlocks);
     }
+    writer.WriteU32(request.target.maxImageArrayLayers);
+    writer.WriteBool(request.target.fixedPushSlots);
+    writer.WriteBool(request.target.spannedAnySubgroup);
+    writer.WriteU32Span(request.context.splitState);
+    // Version 1000 (ForkRequestVersion, clear of the numbers upstream hands out) adds the fork's target fields (Metal request, subgroup stages, mesh as compute);
+    // a request without them is written as version 64, byte for byte as upstream writes it.
+    if (forkFields) {
+        writer.WriteU32(request.target.subgroupStages);
+        writer.WriteBool(request.target.meshAsCompute);
+        writer.WriteU8(static_cast<std::uint8_t>(request.backend));
+        if (request.backend == ShaderBackendKind::Msl) writeMslTarget(writer, request.msl);
+    }
+    if (request.graphics.has_value() && request.graphics->emulateBarycentrics) writer.WriteBool(true);
     return base64Encode(buffer);
 }
 
@@ -1031,7 +1057,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     Reader reader(decoded);
     if (reader.ReadU32() != 0x41505335u) throw std::runtime_error("invalid recompile request signature");
     const auto version = reader.ReadU32();
-    if (version < 1u || version > 57u || version == 50u) throw std::runtime_error("unsupported recompile request serialization version");
+    if (version < 1u || (version > 64u && version != ForkRequestVersion) || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
     DeserializedRequest result{};
     result.request.shader = readShaderBinary(reader, result.shaderCode, result.shaderHeader);
     result.request.context = readGuestContext(reader, result, version);
@@ -1068,12 +1094,6 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
         result.request.context.linkedCallFallbacks = result.linkedCallFallbacks;
     }
     if (version >= 32u) result.request.target.spannedWaves = reader.ReadBool();
-    // The fork's fields: version 33 (upstream skipped it), then 44 on, after upstream's 43. The
-    // fork's version 35, 39, 40 and 43 requests (other field orders) are not read.
-    if (version == 33u) {
-        result.request.target.subgroupStages = reader.ReadU32();
-        result.request.target.meshAsCompute = reader.ReadBool();
-    }
     if (version >= 35u) {
         result.request.target.depthRangeRemap = reader.ReadBool();
         if (result.vertex.has_value()) {
@@ -1104,14 +1124,31 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
         result.request.target.float16WidenNans = reader.ReadBool();
         result.request.target.float16NarrowNans = reader.ReadBool();
     }
-    if (version >= 56u) {
-        result.request.target.subgroupStages = reader.ReadU32();
-        result.request.target.meshAsCompute = reader.ReadBool();
+    if (version >= 56u && result.request.context.compute.has_value()) {
+        result.request.context.compute->granulatedVgprCount = reader.ReadU32();
+        result.request.context.compute->sharedVgprBlocks = reader.ReadU32();
     }
     if (version >= 57u) {
-        if (reader.ReadU8() != static_cast<std::uint8_t>(ShaderBackendKind::Msl)) throw std::runtime_error("RequestSerializer: invalid shader backend");
-        result.request.backend = ShaderBackendKind::Msl;
-        result.request.msl = readMslTarget(reader);
+        result.request.target.maxImageArrayLayers = reader.ReadU32();
+        result.request.target.fixedPushSlots = reader.ReadBool();
+    }
+    if (version >= 62u) result.request.target.spannedAnySubgroup = reader.ReadBool();
+    if (version >= 64u) {
+        result.splitState = reader.ReadU32Vector();
+        result.request.context.splitState = result.splitState;
+    }
+    if (version == ForkRequestVersion) {
+        result.request.target.subgroupStages = reader.ReadU32();
+        result.request.target.meshAsCompute = reader.ReadBool();
+        const auto backend = reader.ReadU8();
+        if (backend != static_cast<std::uint8_t>(ShaderBackendKind::Spirv) && backend != static_cast<std::uint8_t>(ShaderBackendKind::Msl)) throw std::runtime_error("RequestSerializer: invalid shader backend");
+        result.request.backend = static_cast<ShaderBackendKind>(backend);
+        if (result.request.backend == ShaderBackendKind::Msl) result.request.msl = readMslTarget(reader);
+    }
+    if (version >= 63u && reader.Remaining() != 0u) {
+        if (!reader.ReadBool()) throw std::runtime_error("RequestSerializer: a written emulated barycentrics flag is clear");
+        if (!result.request.graphics.has_value()) throw std::runtime_error("RequestSerializer: emulated barycentrics without a graphics context");
+        result.request.graphics->emulateBarycentrics = true;
     }
     if (version >= 21u && reader.Remaining() != 0u) throw std::runtime_error("RequestSerializer: unexpected trailing data");
     return result;

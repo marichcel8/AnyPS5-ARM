@@ -372,6 +372,24 @@ bool EmitAlu(State& state, const IrValue& inst) {
     case IrOpcode::FPUnordLessThanEqual32: unordered("<="); return true;
     case IrOpcode::FPUnordGreaterThanEqual32: unordered(">="); return true;
     case IrOpcode::FPIsNan32: Out(state, inst, "aps5_nan(" + Bits(state, inst, 0) + ")"); return true;
+    case IrOpcode::NanPropagateF32: {
+        // A NaN result takes the payload of the first NaN source (the quiet bit set when asked), else the default NaN.
+        const auto flags = ImmediateValue(inst, 1);
+        const auto count = flags >> 1u;
+        const bool quiet = (flags & 1u) != 0u;
+        const bool guardedAddend = count == 3u && !(inst.Argument(2)->Resolve()->HasImmediate() && !inst.Argument(2)->Resolve()->ImmediateBool());
+        std::string propagated = "0xffc00000u";
+        for (auto index = count; index-- > 0u;) {
+            const auto source = Bits(state, inst, 3u + index);
+            std::string selected = "aps5_nan(" + source + ")";
+            if (guardedAddend && index == 2u) selected += " && !" + Typed(state, inst, 2);
+            propagated = "(" + selected + " ? " + source + " : " + propagated + ")";
+        }
+        if (quiet) propagated = "(" + propagated + " | 0x00400000u)";
+        const auto result = Bits(state, inst, 0);
+        Out(state, inst, "as_type<float>(aps5_nan(" + result + ") ? " + propagated + " : " + result + ")");
+        return true;
+    }
     case IrOpcode::FPCmpClass32: state.features |= FloatClass; Out(state, inst, "aps5_class(" + Bits(state, inst, 0) + ", " + a(1) + ")"); return true;
     case IrOpcode::FPAdd32: binary("+"); return true;
     case IrOpcode::FPSub32: binary("-"); return true;

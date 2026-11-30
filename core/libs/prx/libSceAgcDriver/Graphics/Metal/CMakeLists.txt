@@ -68,7 +68,8 @@ if(ANYPS5_METAL_VULKAN_HEADERS)
         TextureJobs.cpp
         LayoutSymbols.cpp
         ${ANYPS5_METAL_GRAPHICS_DIR}/src/GuestTextureResource.cpp
-        ${ANYPS5_METAL_GRAPHICS_DIR}/src/TextureTiling.cpp)
+        ${ANYPS5_METAL_GRAPHICS_DIR}/src/TextureTiling.cpp
+        ${ANYPS5_METAL_RECOMPILER_DIR}/RdnaDecoder/src/RdnaDescriptorFormat.cpp)
     target_include_directories(agc_metal_texture_layout PUBLIC ${ANYPS5_METAL_LAYOUT_INCLUDES})
     target_compile_features(agc_metal_texture_layout PUBLIC cxx_std_20)
     set_target_properties(agc_metal_texture_layout PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)

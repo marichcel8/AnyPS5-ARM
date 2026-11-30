@@ -415,7 +415,7 @@ std::string MslEmitter::Emit(const IrProgram& program, const ShaderStageInputInf
     if (!compute && !geometry && stage != IrShaderStage::Mesh && UsesLds(program)) {
         state.ldsFunction = true;
         state.ldsDwords = FunctionLdsDwords(program);
-        state.ldsLaneAddresses = FunctionLdsLaneAddresses(program);
+        state.ldsLaneAddresses = FunctionLdsLaneAddresses(program, state.ldsDwords);
         if (!state.ldsLaneAddresses.empty()) {
             std::uint64_t needed = 0;
             for (const auto& [inst, address] : state.ldsLaneAddresses) needed = std::max<std::uint64_t>(needed, ((std::uint64_t{address} + program.Resources().memoryInfo[inst->Flags<MemoryFlags>().index].offset) >> 2u) + 4u);

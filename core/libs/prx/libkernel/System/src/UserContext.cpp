@@ -74,11 +74,6 @@ constexpr std::uint32_t McontextFlagMask = 0x7;
 constexpr std::uint32_t McontextHasFpxstate = 0x4;
 constexpr std::uint64_t UserChangeableFlags = 0x254dd5;
 constexpr std::uint64_t UserPrivilegeLevel = 3;
-constexpr std::uint64_t FpFormatNodev = 0x10000;
-constexpr std::uint64_t FpFormatXmm = 0x10002;
-constexpr std::uint64_t FpOwnedNone = 0x20000;
-constexpr std::uint64_t FpOwnedFpu = 0x20001;
-constexpr std::uint64_t FpOwnedPcb = 0x20002;
 constexpr std::uint16_t InitialFpuControlWord = 0x37f;
 constexpr std::uint32_t InitialMxcsr = 0x1f80;
 constexpr std::size_t FxsaveMxcsr = 24;
@@ -338,6 +333,10 @@ int APS5_VABI setcontext_nid_postfix(const UserUcontext* context) {
     if (resume == nullptr) NotImplemented_nid_no_patch("setcontext without the translator runtime");
     resume(context);
     NotImplemented_nid_no_patch("setcontext returned");
+}
+
+int SigreturnContext_nid_no_patch(const UserUcontext*) {
+    NotImplemented_nid_no_patch("sigreturn called from host code");
 }
 
 void Aps5ContextTargets_nid_no_patch(void** sigsetjmp, void** siglongjmp, void** getcontext, void** swapcontext, void** sigprocmask) {
