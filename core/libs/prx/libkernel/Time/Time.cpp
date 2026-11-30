@@ -558,6 +558,20 @@ static bool ProcessCpuTimeNanos(bool countKernel, std::uint64_t* nanos) {
     return true;
 }
 
+static bool CpuTimeResolutionNanos(std::uint64_t* nanos) {
+    DWORD adjustment = 0;
+    DWORD increment = 0;
+    BOOL adjustmentDisabled = FALSE;
+    if (!GetSystemTimeAdjustment(&adjustment, &increment, &adjustmentDisabled)) {
+        *__error_nid_postfix() = ClockTimeWin32ErrorToGuestErrno_nid_no_patch(GetLastError());
+        return false;
+    }
+    if (increment == 0)
+        throw std::runtime_error("clock_getres: GetSystemTimeAdjustment reported no clock interrupt period");
+    *nanos = static_cast<std::uint64_t>(increment) * 100ULL;
+    return true;
+}
+
 static bool ProcessCpuResolutionNanos(std::uint64_t* nanos) {
     *nanos = 100ULL;
     return true;
