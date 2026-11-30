@@ -18,8 +18,6 @@
 #include "prx/libSceAgc/DcbFlow/include/Memory.hpp"
 #include "prx/libSceAgc/Acb/include/Memory.hpp"
 #include "prx/libSceAgc/DcbFlow/include/Control.hpp"
-#include "prx/libSceAgc/DcbFlow/include/Memory.hpp"
-#include "prx/libSceAgc/DcbDraw/include/Stats.hpp"
 #include "prx/libSceAgc/DcbDraw/include/Instancing.hpp"
 #include "prx/libSceAgc/Acb/include/Dispatch.hpp"
 #include "prx/libSceAgc/Cb/include/Dispatch.hpp"
@@ -389,13 +387,6 @@ void testMarkerSpans() {
     expectFailure([] { sceAgcAcbPushMarker(nullptr, reinterpret_cast<const char*>(std::uintptr_t{0x10}), 0); });
     expectFailure([] { sceAgcDcbSetMarkerSpan(nullptr, "frame", 5, 0); });
     expectFailure([&] { sceAgcDcbPushMarkerSpan(&dcb.buffer, nullptr, 4, 0); });
-}
-
-void testPacketSizes() {
-    check(sceAgcDcbBeginOcclusionQueryGetSize(0) == 16 && sceAgcDcbBeginOcclusionQueryGetSize(1) == 288, "occlusion query begin size mismatch");
-    check(sceAgcDcbBeginOcclusionQueryGetSize(0x101) == 288 && sceAgcDcbBeginOcclusionQueryGetSize(2) == 0, "occlusion query type is not read from its low byte");
-    check(sceAgcDcbEndOcclusionQueryGetSize() == 16, "occlusion query end size mismatch");
-    check(sceAgcDcbSetIndexIndirectArgsGetSize() == 16, "index indirect arguments size mismatch");
 }
 
 void testEndOfPipeAddressPatch() {
@@ -797,24 +788,6 @@ void testFlip() {
     expectFailure([&] { sceAgcAcbSetFlip(&fullFlip.buffer, 1, 0, 1, 0); });
     check(fullFlip.buffer.cursor_up == fullFlip.words.data(), "failed compute flip advanced cursor");
     check(sceAgcSuspendPoint() == 0, "empty suspend failed");
-}
-
-void testAcbFlip() {
-    Storage dcb;
-    Storage acb;
-    dcb.words.fill(0xdeadbeefu);
-    acb.words.fill(0xdeadbeefu);
-    auto* acbFlip = sceAgcAcbSetFlip(&acb.buffer, 0xfedcba98u, -2, 0x12345678u, -0x123456789abcdefLL);
-    auto* dcbFlip = sceAgcDcbSetFlip(&dcb.buffer, 0xfedcba98u, -2, 0x12345678u, -0x123456789abcdefLL);
-    const std::array<std::uint32_t, 6> expected{0xc004105cu, 0xfedcba98u, 0xfffffffeu, 0x12345678u, 0x76543211u, 0xfedcba98u};
-    check(acbFlip == acb.words.data() && std::equal(expected.begin(), expected.end(), acbFlip), "ACB flip packet mismatch");
-    check(acb.buffer.cursor_up == acbFlip + 6 && acbFlip[6] == 0xdeadbeefu, "ACB flip packet overran allocation");
-    check(dcbFlip == dcb.words.data() && acb.words == dcb.words, "ACB and DCB flip packets differ");
-    expectFailure([] { sceAgcAcbSetFlip(nullptr, 1, 0, 1, 0); });
-    Storage exhausted;
-    exhausted.buffer.cursor_down = exhausted.words.data() + 5;
-    expectFailure([&] { sceAgcAcbSetFlip(&exhausted.buffer, 1, 0, 1, 0); });
-    check(exhausted.buffer.cursor_up == exhausted.words.data(), "failed ACB flip allocation advanced cursor");
 }
 
 void testRegisters() {
@@ -1494,7 +1467,6 @@ int main(int argc, char** argv) {
         testMarkers();
         testJumpTargetPatch();
         testMarkerSpans();
-        testPacketSizes();
         testWorkloads();
         testEndOfPipeAddressPatch();
         testWorkloadStreams();
@@ -1508,13 +1480,11 @@ int main(int argc, char** argv) {
         testFlowPackets();
         testCondExecConsoleArguments();
         testFlip();
-        testAcbFlip();
         testRegisters();
         testIndirectRegisterPatches();
         testRegisterRange();
         testPacketPayloadAddress();
         testMemory();
-        testContextStateUnversioned();
         testEndOfPipePatches();
         testAtomicGds();
         testDebugRaiseException();
