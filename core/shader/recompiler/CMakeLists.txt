@@ -288,6 +288,7 @@ function(add_shader_recompiler target runtimeTarget)
             DefaultShaderBackend
             DecodeRdnaInstruction
             DepthBitsTextureWidth
+            EmulatedMeshSlots
             ExactF32Arithmetic
             HashBytes
             ImageOverwriteCovers
