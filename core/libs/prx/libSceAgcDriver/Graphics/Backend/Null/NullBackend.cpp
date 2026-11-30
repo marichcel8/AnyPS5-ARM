@@ -433,3 +433,13 @@ extern "C" std::uint64_t AgcDriverProcessFootprint_nid_postfix() { return 0; }
 
 extern "C" std::uint64_t AgcDriverGeneratedFrames_nid_postfix() { return 0; }
 extern "C" std::uint64_t AgcDriverUpscaledSource_nid_postfix() { return 0; }
+
+// The pad status and system dialog overlays are drawn by the Vulkan presenter; Metal has no overlay yet.
+namespace AgcDriver { struct PadStatusProvider; }
+struct ImeKeyboardView;
+struct ModalDialogView;
+extern "C" void AgcDriverPadStatusPoll_nid_postfix(const AgcDriver::PadStatusProvider*) {}
+extern "C" void AgcDriverPadStatusShow_nid_postfix() {}
+extern "C" void AgcDriverPadStatusMouseMode_nid_postfix(const char*, bool) {}
+extern "C" void AgcDriverSetSystemOverlay_nid_postfix(const ImeKeyboardView*) {}
+extern "C" void AgcDriverSetSystemDialog_nid_postfix(const ModalDialogView*) {}
