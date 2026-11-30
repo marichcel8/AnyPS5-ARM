@@ -11,6 +11,7 @@
 #include <cstring>
 #ifdef __APPLE__
 #include <initializer_list>
+#endif
 #include <stdexcept>
 
 namespace {

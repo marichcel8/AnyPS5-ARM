@@ -1741,9 +1741,12 @@ int runTests(int argc, char** argv) {
 
 int main(int argc, char** argv) {
 #ifdef __APPLE__
-    static_cast<void>(argc);
-    static_cast<void>(argv);
-    Aps5StartGuest_nid_no_patch([](void*, void*) { std::exit(runTests(*_NSGetArgc(), *_NSGetArgv())); }, nullptr);
+    // AppKit needs the main thread: run the tests the way a relinked guest runs (Aps5StartGuest).
+    static int arguments;
+    static char** values;
+    arguments = argc;
+    values = argv;
+    Aps5StartGuest_nid_no_patch([](void*, void*) { std::exit(runTests(arguments, values)); }, nullptr);
 #else
     return runTests(argc, argv);
 #endif

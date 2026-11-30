@@ -260,3 +260,5 @@ _Aps5GuestTlsAllocate_nid_no_patch:
 )");
 
 #endif
+
+#endif

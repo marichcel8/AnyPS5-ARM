@@ -417,7 +417,7 @@ public:
         return SharedMsl(std::string(first, count));
     }
 
-    void Flags(std::vector<bool>& flags) {
+    void Flags(ElementFlags& flags) {
         const auto count = Count(1);
         flags.clear();
         for (std::size_t i = 0; i < count; ++i) flags.push_back(Get<bool>());

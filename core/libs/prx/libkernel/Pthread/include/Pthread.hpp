@@ -171,10 +171,6 @@ struct PthreadPrivate {
     std::size_t guestStackBytes = 0;
     int hostTid = 0;
 #endif
-#ifdef __APPLE__
-    // macOS reads another thread's CPU time from its Mach thread, not from a clock id.
-    unsigned int hostMachThread = 0;
-#endif
     std::mutex nameLock;
     std::string name;
     std::atomic<bool> _finished;

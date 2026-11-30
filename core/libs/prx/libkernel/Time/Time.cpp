@@ -851,7 +851,6 @@ int APS5_VABI clock_getres_nid_postfix(int clockId, KernelTimespec* res) {
         return 0;
     }
 #endif
-    clockid_t nativeId;
     switch (clockId) {
         case 0:
         case 4:
@@ -879,6 +878,7 @@ int APS5_VABI clock_getres_nid_postfix(int clockId, KernelTimespec* res) {
             *__error_nid_postfix() = GUEST_EINVAL;
             return -1;
     }
+#endif
 }
 
 int APS5_VABI clock_settime_nid_postfix(int clockId, const KernelTimespec* tp) {

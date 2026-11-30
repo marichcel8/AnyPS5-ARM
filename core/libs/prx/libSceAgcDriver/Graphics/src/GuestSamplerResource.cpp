@@ -68,7 +68,7 @@ std::uint64_t BorderColorTableEntry(std::uint64_t base, std::uint32_t index) {
     return base + static_cast<std::uint64_t>(index) * sizeof(BorderColor);
 }
 
-GuestSamplerResource DecodeSamplerResource(std::span<const std::uint32_t> words, bool unnormalizedProven, bool forceDegammaPaired, bool integerBorder, const BorderColor* tableColor) {
+static GuestSamplerResource decodeSamplerResource(std::span<const std::uint32_t> words, bool unnormalizedProven, bool forceDegammaPaired, bool integerBorder, const BorderColor* tableColor) {
     Require(words.size() == 4, "guest sampler descriptor must contain 4 dwords");
 
     const auto clampX = (words[0] >> 0u) & 0x7u;
@@ -196,11 +196,9 @@ GuestSamplerResource DecodeSamplerResource(std::span<const std::uint32_t> words,
     return result;
 }
 
-}
-
-GuestSamplerResource DecodeSamplerResource(std::span<const std::uint32_t> words, bool unnormalizedProven, bool forceDegammaPaired, bool integerBorder) {
+GuestSamplerResource DecodeSamplerResource(std::span<const std::uint32_t> words, bool unnormalizedProven, bool forceDegammaPaired, bool integerBorder, const BorderColor* tableColor) {
     try {
-        return decodeSamplerResource(words, unnormalizedProven, forceDegammaPaired, integerBorder);
+        return decodeSamplerResource(words, unnormalizedProven, forceDegammaPaired, integerBorder, tableColor);
     } catch (const std::runtime_error& error) {
         throw UnrenderableDraw(error.what());
     }
