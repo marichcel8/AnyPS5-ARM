@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <csetjmp>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -30,7 +31,11 @@ struct JpegBinding {
     jpeg_error_mgr host_err{};
     jpeg_source_mgr host_src{};
     std::vector<std::unique_ptr<NKWebKit::GuestJpegMarker>> guest_markers;
+#if defined(__APPLE__) && defined(__aarch64__)
+    std::jmp_buf* jump = nullptr;
+#else
     void** jump = nullptr;
+#endif
 };
 
 static std::mutex g_jpegMutex;
@@ -39,11 +44,25 @@ static std::unordered_map<NKWebKit::GuestJpegDecompress*, std::unique_ptr<JpegBi
 [[noreturn]] static void HostErrorExit(j_common_ptr cinfo) {
     auto* b = static_cast<JpegBinding*>(cinfo->client_data);
     if (!b || !b->jump) std::abort();
+#if defined(__APPLE__) && defined(__aarch64__)
+    std::longjmp(*b->jump, 1);
+#else
     __builtin_longjmp(b->jump, 1);
+#endif
 }
 
 template <typename Call>
 static bool RunGuarded(JpegBinding* b, Call call) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    // clang has no __builtin_setjmp on Apple arm64.
+    std::jmp_buf buffer;
+    auto* const previous = b->jump;
+    if (setjmp(buffer) != 0) {
+        b->jump = previous;
+        return false;
+    }
+    b->jump = &buffer;
+#else
     void* buffer[5]{};
     void** const previous = b->jump;
     if (__builtin_setjmp(buffer) != 0) {
@@ -51,6 +70,7 @@ static bool RunGuarded(JpegBinding* b, Call call) {
         return false;
     }
     b->jump = buffer;
+#endif
     call();
     b->jump = previous;
     return true;

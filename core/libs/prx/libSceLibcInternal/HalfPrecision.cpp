@@ -47,6 +47,7 @@ std::uint16_t APS5_VABI TruncateDoubleToHalf_nid_no_patch(double value) {
 
 }
 
+#if defined(__x86_64__)
 #if defined(_WIN32) || defined(__APPLE__)
 #define APS5_HALF_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
 #else
@@ -62,3 +63,9 @@ asm(".text\n"
     "    movd %eax, %xmm0\n"
     "    ret\n"
     APS5_ASM_FUNCTION_END("__truncdfhf2_nid_postfix"));
+#else
+// TODO(native-arm64): the guest reads the half from xmm0; the translator runtime has to move the bits there.
+std::uint16_t APS5_VABI __truncdfhf2_nid_postfix(double value) {
+    return TruncateDoubleToHalf_nid_no_patch(value);
+}
+#endif

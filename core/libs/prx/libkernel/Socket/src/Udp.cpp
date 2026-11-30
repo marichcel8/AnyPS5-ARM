@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <cerrno>
 #ifdef __APPLE__
+#include <sys/param.h>
 #include <sys/select.h>
 #endif
 #ifdef __linux__

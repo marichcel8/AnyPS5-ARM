@@ -5,7 +5,13 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
+using Packed4f = __m128;
+using Packed2d = __m128d;
+#else
+#include "prx/libSceLibcInternal/include/SseEmulation.hpp"
+#endif
 
 namespace {
 
@@ -24,25 +30,25 @@ bool IsValidRange(const void* first, const void* last) {
 }
 
 template<bool TMinimum>
-__m128 PackedExtremum(__m128 first, __m128 second) {
+Packed4f PackedExtremum(Packed4f first, Packed4f second) {
     if constexpr (TMinimum) return _mm_min_ps(first, second);
     else return _mm_max_ps(first, second);
 }
 
 template<bool TMinimum>
-__m128d PackedExtremum(__m128d first, __m128d second) {
+Packed2d PackedExtremum(Packed2d first, Packed2d second) {
     if constexpr (TMinimum) return _mm_min_pd(first, second);
     else return _mm_max_pd(first, second);
 }
 
 template<bool TMinimum>
-__m128 ScalarExtremum(__m128 first, __m128 second) {
+Packed4f ScalarExtremum(Packed4f first, Packed4f second) {
     if constexpr (TMinimum) return _mm_min_ss(first, second);
     else return _mm_max_ss(first, second);
 }
 
 template<bool TMinimum>
-__m128d ScalarExtremum(__m128d first, __m128d second) {
+Packed2d ScalarExtremum(Packed2d first, Packed2d second) {
     if constexpr (TMinimum) return _mm_min_sd(first, second);
     else return _mm_max_sd(first, second);
 }
@@ -94,53 +100,53 @@ auto LoadPacked(const unsigned char* address) {
     else return _mm_loadu_pd(reinterpret_cast<const double*>(address));
 }
 
-__m128 Scalar(float value) { return _mm_set_ss(value); }
-__m128d Scalar(double value) { return _mm_set_sd(value); }
-float ScalarValue(__m128 value) { return _mm_cvtss_f32(value); }
-double ScalarValue(__m128d value) { return _mm_cvtsd_f64(value); }
-int LessMask(__m128 first, __m128 second) { return _mm_movemask_ps(_mm_cmplt_ps(first, second)); }
-int LessMask(__m128d first, __m128d second) { return _mm_movemask_pd(_mm_cmplt_pd(first, second)); }
-int EqualMask(__m128 first, __m128 second) { return _mm_movemask_ps(_mm_cmpeq_ps(first, second)); }
-int EqualMask(__m128d first, __m128d second) { return _mm_movemask_pd(_mm_cmpeq_pd(first, second)); }
-bool Greater(__m128 first, __m128 second) { return _mm_ucomigt_ss(first, second); }
-bool Greater(__m128d first, __m128d second) { return _mm_ucomigt_sd(first, second); }
-bool GreaterEqual(__m128 first, __m128 second) { return _mm_ucomige_ss(first, second); }
-bool GreaterEqual(__m128d first, __m128d second) { return _mm_ucomige_sd(first, second); }
+Packed4f Scalar(float value) { return _mm_set_ss(value); }
+Packed2d Scalar(double value) { return _mm_set_sd(value); }
+float ScalarValue(Packed4f value) { return _mm_cvtss_f32(value); }
+double ScalarValue(Packed2d value) { return _mm_cvtsd_f64(value); }
+int LessMask(Packed4f first, Packed4f second) { return _mm_movemask_ps(_mm_cmplt_ps(first, second)); }
+int LessMask(Packed2d first, Packed2d second) { return _mm_movemask_pd(_mm_cmplt_pd(first, second)); }
+int EqualMask(Packed4f first, Packed4f second) { return _mm_movemask_ps(_mm_cmpeq_ps(first, second)); }
+int EqualMask(Packed2d first, Packed2d second) { return _mm_movemask_pd(_mm_cmpeq_pd(first, second)); }
+bool Greater(Packed4f first, Packed4f second) { return _mm_ucomigt_ss(first, second); }
+bool Greater(Packed2d first, Packed2d second) { return _mm_ucomigt_sd(first, second); }
+bool GreaterEqual(Packed4f first, Packed4f second) { return _mm_ucomige_ss(first, second); }
+bool GreaterEqual(Packed2d first, Packed2d second) { return _mm_ucomige_sd(first, second); }
 
 template<typename TVector>
 void ForceEvaluation(TVector value) {
     asm volatile("" : : "x"(value));
 }
 
-__m128 LastMaximum(__m128 value, __m128 current) {
+Packed4f LastMaximum(Packed4f value, Packed4f current) {
     const auto keep = _mm_cmpnle_ss(current, value);
     return _mm_or_ps(_mm_and_ps(keep, current), _mm_andnot_ps(keep, value));
 }
 
-__m128d LastMaximum(__m128d value, __m128d current) {
+Packed2d LastMaximum(Packed2d value, Packed2d current) {
     const auto keep = _mm_cmpnle_sd(current, value);
     return _mm_or_pd(_mm_and_pd(keep, current), _mm_andnot_pd(keep, value));
 }
 
 template<bool TMinimum>
-__m128 ReduceLanes(__m128 value) {
+Packed4f ReduceLanes(Packed4f value) {
     value = PackedExtremum<TMinimum>(value, _mm_shuffle_ps(value, value, _MM_SHUFFLE(1, 0, 3, 2)));
     return PackedExtremum<TMinimum>(value, _mm_shuffle_ps(value, value, _MM_SHUFFLE(2, 3, 0, 1)));
 }
 
 template<bool TMinimum>
-__m128d ReduceLanes(__m128d value) {
+Packed2d ReduceLanes(Packed2d value) {
     return PackedExtremum<TMinimum>(value, _mm_shuffle_pd(value, value, 1));
 }
 
 template<bool TMinimum>
-__m128 ReduceValue(__m128 value) {
+Packed4f ReduceValue(Packed4f value) {
     value = PackedExtremum<TMinimum>(value, _mm_shuffle_ps(value, value, _MM_SHUFFLE(1, 0, 3, 2)));
     return ScalarExtremum<TMinimum>(value, _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 3, 1, 1)));
 }
 
 template<bool TMinimum>
-__m128d ReduceValue(__m128d value) {
+Packed2d ReduceValue(Packed2d value) {
     return ScalarExtremum<TMinimum>(value, _mm_unpackhi_pd(value, value));
 }
 
