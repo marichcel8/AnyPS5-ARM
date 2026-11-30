@@ -18,6 +18,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnitShadow.hpp"
+#include <atomic>
 #include <bit>
 #include <algorithm>
 #include <deque>
@@ -220,7 +221,7 @@ auto Recorder::WriteGeneration() -> std::uint64_t { return 0; }
 
 bool RegisteredReadableCovers(std::uint64_t, std::size_t, std::vector<RegisteredPiece>*) { return false; }
 
-void RequireNoMultisampleTarget(std::uint64_t, std::size_t, const char*) {}
+void RequireNoMultisampleTarget(std::uint64_t, std::size_t, const char*, DepthReadCause) {}
 
 auto ShaderResources::DataWordsHash(const CompiledShader&) -> std::uint64_t { return 0; }
 
@@ -270,7 +271,7 @@ bool ShaderStoresThroughAddresses(const ShaderRecompiler::SharedSpirv&) { return
 
 void CountEmptyIndirectDraw(double) {}
 
-std::array<std::uint32_t, 8> DepthCopySourceWords(const DepthTarget& target) {
+std::array<std::uint32_t, 8> DepthCopySourceWords(const DepthTarget& target, bool) {
     const bool multisampled = target.samples != 1u;
     const auto base = (target.address | target.pipeBankXor) >> 8u;
     const auto metadata = multisampled ? target.htileAddress >> 8u : 0u;
@@ -286,6 +287,128 @@ void FinishLeaseWork() {}
 void ReportHostImports() {}
 
 PipelineLibraryCounters PipelineLibraryCountersOf(VkDevice) { return {}; }
+
+}
+
+namespace AgcDriver::Graphics {
+// Features of the Vulkan driver (device-lost recovery aside, only optimisations and diagnostics) that the
+// Metal build has no counterpart for. Each answers as "nothing to do" so the shared driver code links.
+void NoteCopyDestination(std::uint64_t, std::size_t) {}
+
+bool SkipNoOpHtileHiZPatch(const HtileClearedHiZPatch&) { return false; }
+
+void NoteDepthRenderControl(const DepthRenderControl&) {}
+
+bool DepthRenderControlDrains(const DepthRenderControl&) { return false; }
+
+std::size_t DiscardFilledDepthPlanes(std::uint64_t, std::size_t, std::uint32_t) { return 0; }
+
+std::optional<HtileMaskClear> MatchHtileBufferMaskClear(std::span<const std::uint32_t>, std::span<const std::uint32_t>, const ShaderRecompiler::ShaderComputeStageInfo&, std::span<const std::uint32_t>, std::uint64_t) { return std::nullopt; }
+
+std::optional<HtileClearedHiZPatch> MatchHtileClearedHiZPatch(std::span<const std::uint32_t>, std::span<const std::uint32_t>, const ShaderRecompiler::ShaderComputeStageInfo&, std::span<const std::uint32_t>, std::uint64_t) { return std::nullopt; }
+
+void Recorder::SetDispatchOrder(std::uint32_t, bool) {}
+
+bool Recorder::DispatchOverlapEnabled() { return false; }
+
+auto Recorder::UnlandedOwnLabel(std::uint64_t, std::size_t, std::uint32_t) -> OwnLabel { return {}; }
+
+bool Recorder::LookupStoredBytes(std::uint64_t, std::span<std::byte>) { return false; }
+
+bool Recorder::QueuedLabelsPending() { return false; }
+
+std::uint64_t Recorder::PendingWriterSerial(std::uint64_t, std::size_t) const { return 0; }
+
+std::uint64_t Recorder::PendingWriterSerial(std::uint64_t, std::size_t, std::span<const std::uint64_t>) const { return 0; }
+
+std::size_t ResidentOwnersOver(std::uint64_t, std::size_t, bool) { return 0; }
+
+RetiredGpuOwners RetireGpuOwnersOver(std::uint64_t, std::size_t) { return {}; }
+
+void OmitGpuOwnersForTest(bool) {}
+
+void RetireMultisampleColorTargetsOnFmaskWrite(std::uint64_t, std::size_t) {}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> GpuOwnedRanges(std::uint64_t, std::size_t) { return {}; }
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> HostOnlySampleRanges(std::uint64_t, std::size_t) { return {}; }
+
+FlushExclusion::FlushExclusion() = default;
+
+FlushExclusion::~FlushExclusion() = default;
+
+bool FlushExclusion::SelectionExcludedForTest() { return false; }
+
+namespace {
+std::atomic<std::uint64_t> nullFlipSerial{0};
+}
+
+void StorageTexture::NoteFlip() { nullFlipSerial.fetch_add(1, std::memory_order_relaxed); }
+
+void FinishLeaseWrites() {}
+
+void NoteHostImportFrame() {}
+
+bool LeaseWritesMayBePending() { return false; }
+
+std::size_t DccKeyBytes(std::uint64_t) { return 0; }
+
+std::optional<std::size_t> DccMipKeyOffset(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { return std::nullopt; }
+
+bool LastVertexPatches(const State&, std::span<const CompiledShader>, bool, bool, bool, bool) { return false; }
+
+bool ShadersWriteMemory(std::span<const CompiledShader>) { return false; }
+
+void WaitForOptimizedPipelines(VkDevice) {}
+
+VkDrawCounts TakeVkDrawCounts() { return {}; }
+
+const ShaderRecompiler::ImageOverwriteDispatch*& OverwriteDispatch() {
+    thread_local const ShaderRecompiler::ImageOverwriteDispatch* dispatch = nullptr;
+    return dispatch;
+}
+
+}
+
+namespace AgcDriver {
+
+void ReportNanSpeculationCounters(const char*) {}
+
+void PerformanceOverlay::SetDriverCounters(OverlayDriverCounters (*)()) {}
+
+std::optional<std::uint64_t> ReadProcessPrivateBytes() { return std::nullopt; }
+
+std::optional<std::uint64_t> ReadPhysicalMemoryBytes() { return std::nullopt; }
+
+}
+
+namespace AgcDriver {
+
+std::span<const std::uint32_t> VulkanDevice::SplitTargets() { return {}; }
+
+void VulkanDevice::SetSplitSlice(const std::optional<SplitSlice>&) {}
+
+void VulkanDevice::DepthExpandPass(const Graphics::DepthExpandPass&) {}
+
+void VulkanDevice::SyncRecordedWrites(std::uint64_t, std::size_t) {}
+
+auto VulkanDevice::ComputePipelineAhead(const ShaderRecompiler::RecompileResult&) -> PipelineAhead { return PipelineAhead::Unavailable; }
+
+void VulkanDevice::AbandonComputePipelineAhead(const ShaderRecompiler::RecompileResult&) {}
+
+bool VulkanDevice::AwaitComputePipelineAhead(const ShaderRecompiler::RecompileResult&, std::chrono::steady_clock::time_point) { return true; }
+
+bool VulkanDevice::PrebuildGraphicsLibrariesOnFirstVisit(const Graphics::ShaderStages&, std::span<const Graphics::CompiledShader>) { return false; }
+
+void VulkanDevice::NoteHtileMask(const Graphics::HtileMaskClear&) const {}
+
+std::vector<std::uint32_t> VulkanDevice::DrawContentKey(const Graphics::State&, const Pm4::DrawParameters&, std::span<const Graphics::CompiledShader>) const { return {}; }
+
+std::uint64_t VulkanDevice::DeviceLocalBytes() const { return 0; }
+
+bool VulkanDevice::SubmittedWorkRunning() const { return false; }
+
+std::uint64_t VulkanDevice::StorageBufferRangeLimit() const { return 128ull << 20u; }
 
 }
 
