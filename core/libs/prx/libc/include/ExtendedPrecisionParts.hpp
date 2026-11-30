@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cfloat>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -23,17 +24,32 @@ inline constexpr long double LogPolynomial[] = {
 template<typename T>
 T Sum(T left, T right) {
     if constexpr (std::is_same_v<T, long double>) return left + right;
+#if defined(__x86_64__)
     else if constexpr (std::is_same_v<T, double>) asm volatile("addsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("addss %1, %0" : "+x"(left) : "x"(right));
     return left;
+#else
+    else {
+        // A volatile result keeps the compiler from fusing the sum with a neighbouring product.
+        volatile T result = left + right;
+        return result;
+    }
+#endif
 }
 
 template<typename T>
 T Product(T left, T right) {
     if constexpr (std::is_same_v<T, long double>) return left * right;
+#if defined(__x86_64__)
     else if constexpr (std::is_same_v<T, double>) asm volatile("mulsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("mulss %1, %0" : "+x"(left) : "x"(right));
     return left;
+#else
+    else {
+        volatile T result = left * right;
+        return result;
+    }
+#endif
 }
 
 template<typename T>
@@ -337,6 +353,7 @@ inline constexpr short FiniteCode = -1;
 inline constexpr short ZeroCode = 0;
 inline constexpr short InfiniteCode = 1;
 
+#if LDBL_MANT_DIG == 64
 inline ExtendedWords WordsOf(const long double& value) {
     ExtendedWords words;
     std::memcpy(&words.mantissa, &value, sizeof(words.mantissa));
@@ -440,5 +457,7 @@ struct Precision<long double> {
     static long double Ldexp(long double value, int exponent) { return ldexpl_nid_postfix(value, exponent); }
     static void Raise(int exceptions) { _Feraise_nid_postfix(exceptions); }
 };
+
+#endif
 
 }

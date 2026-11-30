@@ -5,18 +5,24 @@
 #include <cstring>
 #include <limits>
 
+#include "prx/libc/include/X87Extended.hpp"
+
 namespace LibcDetail {
 
 inline constexpr std::size_t GuestLongDoubleBytes = 16;
 
-static_assert(std::numeric_limits<long double>::digits == 64 || std::numeric_limits<long double>::digits == 113);
+// 64: x86-64, 113: IEEE quad hosts, 53: Apple arm64, where long double is a double and values cross through X87Extended.
+static_assert(std::numeric_limits<long double>::digits == 64 || std::numeric_limits<long double>::digits == 113 || std::numeric_limits<long double>::digits == 53);
 
 inline long double GuestLongDoubleLoad(const void* source) {
     long double value;
-    static_assert(sizeof(value) == GuestLongDoubleBytes);
-    if constexpr (std::numeric_limits<long double>::digits == 64) {
+    if constexpr (std::numeric_limits<long double>::digits == 53) {
+        return X87Extended::Load(source);
+    } else if constexpr (std::numeric_limits<long double>::digits == 64) {
+        static_assert(sizeof(value) == GuestLongDoubleBytes);
         std::memcpy(&value, source, sizeof(value));
     } else {
+        static_assert(sizeof(value) == GuestLongDoubleBytes);
         std::uint64_t mantissa;
         std::uint16_t signExponent;
         std::memcpy(&mantissa, source, sizeof(mantissa));
@@ -31,7 +37,11 @@ inline long double GuestLongDoubleLoad(const void* source) {
 }
 
 inline void GuestLongDoubleStore(void* target, long double value) {
-    if constexpr (std::numeric_limits<long double>::digits == 64) {
+    if constexpr (std::numeric_limits<long double>::digits == 53) {
+        unsigned char bytes[GuestLongDoubleBytes] = {};
+        X87Extended::Store(bytes, value);
+        std::memcpy(target, bytes, sizeof(bytes));
+    } else if constexpr (std::numeric_limits<long double>::digits == 64) {
         std::memcpy(target, &value, sizeof(value));
     } else {
         std::uint64_t low;
