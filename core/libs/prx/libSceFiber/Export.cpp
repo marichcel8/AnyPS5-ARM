@@ -123,6 +123,7 @@ struct ThreadFiberState {
     std::uint64_t transfer = 0;
     Fiber* pendingSuspend = nullptr;
     void* asanFakeStack = nullptr;
+    void* threadGuest = nullptr;
 };
 
 static thread_local ThreadFiberState g_thread;
@@ -726,6 +727,7 @@ static void Resume(Fiber* target, void** save, std::uint64_t argOnRun, void** as
     }
     if (!asanFakeStackSave) ReleaseContextlessStack();
     StartSwitchFiber(asanFakeStackSave, target->context ? FiberBounds(target) : ThreadState().threadBounds);
+    const bool fromThread = ThreadState().current == nullptr;
     ThreadState().current = target;
     ThreadState().transfer = argOnRun;
     if (!target->context) StartGuest(target);
