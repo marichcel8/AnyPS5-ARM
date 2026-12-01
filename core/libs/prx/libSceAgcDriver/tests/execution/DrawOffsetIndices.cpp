@@ -527,6 +527,22 @@ std::string Analysis(Fixture& fixture) {
         std::cout << line;
         if (result.vertexOffsetShared != entry.vertex || result.instanceOffsetShared != entry.instance) failures += line;
     }
+    auto emptySelectOne = fixture.Vertex(PostAddCode, userData);
+    Require(!emptySelectOne.vertexAttributes.empty(), "the zero-record OOB_SELECT 1 fixture has no fixed vertex descriptor");
+    auto& emptyAttribute = emptySelectOne.vertexAttributes.front();
+    emptyAttribute.resource.fields[2] = 0u;
+    emptyAttribute.resource.fields[3] = (emptyAttribute.resource.fields[3] & ~(3u << 28u)) | (1u << 28u);
+    AgcDriver::Pm4::DrawParameters indirectDraw{};
+    indirectDraw.indexed = false;
+    auto& indirect = indirectDraw.indirect.emplace();
+    indirect.recordBytes = 16u;
+    indirect.stride = 16u;
+    indirect.count = 1u;
+    indirect.baseVertexLocation = NoLocation;
+    indirect.startInstanceLocation = NoLocation;
+    const auto indirectPath = AgcDriver::DriverDetail::Driver::ClassifyIndirectDraw(emptySelectOne, fixture.State(), Program(userData), fixture.device, indirectDraw, false);
+    Require(indirectPath == Path::VertexRange, "an indirect draw with a zero-record OOB_SELECT 1 descriptor did not resolve its indices on the CPU");
+    std::cout << "zero-record OOB_SELECT 1 indirect draws resolve indices on the CPU\n";
     return failures;
 }
 
@@ -658,6 +674,19 @@ std::string Run(Fixture& fixture) {
         fixture.Place(baseVertex, bufferIndices, startInstance);
         fixture.Draw(vertex, draw);
         failures += fixture.Check("direct indexed draw, s16 1000, s17 40", bufferIndices, baseVertex, startInstance, true);
+    }
+    {
+        constexpr std::uint32_t baseVertex = 1000;
+        constexpr std::uint32_t startInstance = 40;
+        const auto userData = fixture.UserData(baseVertex, startInstance);
+        auto vertex = fixture.Vertex(VertexCode, userData);
+        auto& emptySelectOne = vertex.vertexAttributes.front();
+        emptySelectOne.resource.fields[2] = 0u;
+        emptySelectOne.resource.fields[3] = (emptySelectOne.resource.fields[3] & ~(3u << 28u)) | (1u << 28u);
+        const auto draw = FoldedDraw(vertex, userData, {indexAddress, Vertices, 2, Instances, 0, true, 0, 0});
+        fixture.Place(baseVertex, bufferIndices, startInstance);
+        Require(fixture.Draw(vertex, draw) == AgcDriver::Graphics::DrawResult::Handled, "a direct indexed draw with a zero-record OOB_SELECT 1 descriptor did not resolve its indices before sizing vertex input");
+        failures += fixture.Check("direct indexed zero-record OOB_SELECT 1 draw", bufferIndices, baseVertex, startInstance, true);
     }
     {
         constexpr std::uint32_t baseVertex = 1000;
@@ -828,6 +857,33 @@ std::string Run(Fixture& fixture) {
             draw.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{reinterpret_cast<std::uintptr_t>(fixture.Records() + 32), 0x24u, 16u, 16u, 1u, false, 0u, NoLocation, NoLocation, NoLocation, false, 0u};
             failures += Classified(fixture, what, vertex, staleUserData, draw, std::nullopt, Rule::Constant, true);
         }
+    }
+    {
+        // A one-record mesh draw that names no register for its offsets is drawn from its record on
+        // the GPU, unless its mesh program runs as compute (no VK_EXT_mesh_shader): the emulated
+        // dispatch needs its counts on the CPU, so its records are read and drawn one by one.
+        auto state = fixture.State();
+        state.stages.path = AgcDriver::Graphics::ShaderPath::Geometry;
+        state.stages.mesh = ShaderRecompiler::MeshConfiguration{4u, 4u, 12u, 12u, 4u, 64u, 1024u, 0u, 4u};
+        auto mesh = fixture.Vertex(VertexCode, staleUserData);
+        mesh.vertexOffsetSgpr = -1;
+        mesh.instanceOffsetSgpr = -1;
+        mesh.vertexOffsetShared = false;
+        mesh.instanceOffsetShared = false;
+        mesh.vertexOffsetConflict = false;
+        mesh.instanceOffsetConflict = false;
+        const auto classify = [&](const ShaderRecompiler::RecompileResult& program) {
+            AgcDriver::Pm4::DrawParameters draw{0, 0, 0, 0, 0, false, 0, 0};
+            draw.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{reinterpret_cast<std::uintptr_t>(fixture.Records() + 48), 0x24u, 16u, 16u, 1u, false, 0u, NoLocation, NoLocation, NoLocation, false, 0u};
+            return AgcDriver::DriverDetail::Driver::ClassifyIndirectDraw(program, state, Program(staleUserData), fixture.device, draw, false);
+        };
+        const auto native = classify(mesh);
+        std::cout << "one-record mesh indirect draw: classified to " << PathName(native) << '\n';
+        if (native) failures += "a one-record mesh indirect draw that names no offset register was classified to " + PathName(native) + ", expected the GPU\n";
+        mesh.meshEmulation = ShaderRecompiler::MeshEmulationRole::Compute;
+        const auto emulated = classify(mesh);
+        std::cout << "one-record emulated mesh indirect draw: classified to " << PathName(emulated) << '\n';
+        if (emulated != Path::NonVertexPath) failures += "a one-record indirect draw of a mesh program run as compute was classified to " + PathName(emulated) + ", expected the CPU path (" + AgcDriver::Graphics::IndirectDrawPathName(Path::NonVertexPath) + ")\n";
     }
     return failures;
 }

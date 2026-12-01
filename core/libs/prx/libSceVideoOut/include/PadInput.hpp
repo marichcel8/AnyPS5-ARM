@@ -127,6 +127,8 @@ private:
     Port0Presence::Mode port0Mode = Port0Presence::ConfiguredMode();
     Port0Presence::Presence port0{port0Mode, false};
     bool padCaptured = false;
+    bool controllerSubsystem = false;
+    bool mouseModePaused = false;
     bool hostFocusSynced = false;
 };
 
