@@ -233,6 +233,14 @@ int main() {
     Require(setenv("APS5_PAD_INPUT_FILE", commandPath.string().c_str(), 1) == 0);
 #endif
 
+    const auto controllerSubsystemLive = [] { return (SDL_WasInit(SDL_INIT_GAMECONTROLLER) & SDL_INIT_GAMECONTROLLER) != 0; };
+    Require(!controllerSubsystemLive());
+    std::thread([&] {
+        PadInput owner;
+        Require(controllerSubsystemLive());
+    }).join();
+    Require(!controllerSubsystemLive());
+
     Require(SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) == 0);
 
     const int hostJoysticks = SDL_NumJoysticks();
@@ -258,6 +266,12 @@ int main() {
     Require(SDL_IsGameController(dev0));
     SDL_Joystick* stick0 = SDL_JoystickOpen(dev0);
     Require(stick0 != nullptr);
+
+    {
+        PadInput shared;
+        Require(controllerSubsystemLive());
+    }
+    Require(controllerSubsystemLive());
 
     DisplayWindow window;
     PadInput padInput;
