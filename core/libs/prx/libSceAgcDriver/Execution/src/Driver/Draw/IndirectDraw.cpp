@@ -36,7 +36,10 @@ std::optional<Graphics::IndirectDrawPath> Driver::ClassifyIndirectDraw(const Sha
     if (std::ranges::any_of(result.vertexAttributes, Graphics::VertexFetchNeedsResolvedIndex)) fail(Path::VertexRange);
     constexpr std::uint32_t NoLocation = 0x280u;
     const bool meshPath = graphics.stages.mesh.has_value() && !graphics.stages.tessellation && !graphics.rectList;
-    const bool meshGpuSide = meshPath && indirect.count == 1 && !indirect.countIndirect && indirect.baseVertexLocation == NoLocation && indirect.startInstanceLocation == NoLocation && (!indirect.drawIndexEnabled || indirect.drawIndexLocation == NoLocation);
+    // A mesh program emulated as compute (no VK_EXT_mesh_shader) is dispatched with counts known on
+    // the CPU, so its records are read and drawn one by one.
+    const bool emulatedMesh = result.meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute;
+    const bool meshGpuSide = meshPath && !emulatedMesh && indirect.count == 1 && !indirect.countIndirect && indirect.baseVertexLocation == NoLocation && indirect.startInstanceLocation == NoLocation && (!indirect.drawIndexEnabled || indirect.drawIndexLocation == NoLocation);
     static const bool rectListOnGpu = std::getenv("APS5_NO_RECT_INDIRECT") == nullptr;
     const bool rectListGpuSide = rectListOnGpu && graphics.rectList && !graphics.stages.mesh && !graphics.stages.tessellation;
     if ((graphics.stages.path != Graphics::ShaderPath::Vertex || (graphics.rectList && !rectListGpuSide)) && !meshGpuSide) fail(Path::NonVertexPath);

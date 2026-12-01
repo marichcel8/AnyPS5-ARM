@@ -123,6 +123,15 @@ macOS output (x86-64 Mach-O, which runs under Rosetta on Apple silicon):
 relinker --macos source/input.elf eboot
 ```
 
+Packaged as an application that starts without the Vulkan SDK:
+
+```sh
+relinker --macos --to-rosetta source/input.elf out/eboot
+python3 tools/package_macos_app.py --relinked out --game source --libs build/core/libs/libs --vulkan ~/VulkanSDK/<version>/macOS Title.app
+```
+
+The bundle holds the title, the prx libraries, the Vulkan loader and MoltenVK. It writes its shader cache to `~/Library/Caches/<bundle id>` and its output to `~/Library/Logs/AnyPS5/<title id>.log`.
+
 The executable and the module libraries carry an ad-hoc code signature that is marked linker-signed, so they run without `codesign` and `strip` re-signs them instead of invalidating them. `install_name_tool` cannot change them: the writer reserves no header padding, so it stops with `larger updated load commands do not fit` and leaves the file valid. Signing one again with `codesign -s - -f` or your own identity replaces the signature and drops the linker-signed mark.
 
 Add `--to-intel` for Intel hosts, or `--to-rosetta` for Rosetta. A title that runs under Rosetta on Apple silicon is relinked with `--macos --to-rosetta`.
