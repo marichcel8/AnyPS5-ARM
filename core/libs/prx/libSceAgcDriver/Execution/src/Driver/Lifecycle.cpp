@@ -354,10 +354,21 @@ void Driver::WaitIdle() {
         rethrowFailure();
         checkStopping();
     }
+    std::exception_ptr waitFailure;
     const auto localDevice = device.Load();
-    if (localDevice) {
+    {
         std::lock_guard gpuLock(GuestMemory::GpuMutex());
-        localDevice->WaitIdle();
+        if (localDevice) {
+            try {
+                localDevice->WaitIdle();
+            } catch (...) {
+                waitFailure = std::current_exception();
+            }
+        }
+    }
+    if (waitFailure != nullptr) {
+        ReportFailure(waitFailure);
+        std::rethrow_exception(waitFailure);
     }
     if (localDevice) localDevice->SettleCompletions();
 }
