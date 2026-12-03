@@ -15,7 +15,6 @@ all     guest_update_env(_pending_[0-9]_[0-9])?  feupdateenv does not trap an en
 all     guest_floating_point            x87/denormal modes differ from the console (Rosetta and host libm).
 all     guest_math                      _FSinh and friends round differently on the host libm.
 all     guest_math_exact                Bit-exact libm results the host libm does not give.
-all     agc_spirv_subvector_loop_begin  s_subvector_loop_begin's lowering has no exec == 0 branch; fails on main on Linux, Windows and macOS.
 all     agc_layer_input                 "a Layer input on a device with geometry shaders must declare Geometry"; fails on main on every host.
 all     public_headers(_compile_[0-9]+)?  Our local guest declarations not yet moved to headers (follow-up); the compile batches need its manifest.
 
@@ -63,7 +62,6 @@ macos   guest_posix_spawn               Upstream test, fails on macOS/Rosetta, t
 macos   net_ipv6only                    Upstream test, fails on macOS/Rosetta, tracked (IPV6_V6ONLY errno not mapped).
 macos   guest_raw_resolver              Upstream test, fails on macOS/Rosetta, tracked (numeric canonical name differs).
 macos   guest_dynamic_loader            Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_host_standard_error       Upstream test, fails on macOS/Rosetta, tracked.
 macos   guest_kernel_app_archive_archive  Upstream test, fails on macOS/Rosetta, tracked.
 macos   guest_job_manager_worker_spin(_scale_[0-9.]+)?  Upstream test, fails on macOS/Rosetta, tracked (upstream's new JobManager; about 19.7 s of its 20 s timeout on the runner).
 macos   guest_sysmodule(_maps_scan)?    Upstream test, fails on macOS/Rosetta, tracked (aborts now and then, also on retries, since upstream changed it).
