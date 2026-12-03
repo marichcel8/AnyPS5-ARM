@@ -1193,6 +1193,16 @@ bool GuestArenaBeginImportWrite_nid_postfix(void* pointer, std::size_t bytes) {
 #endif
 }
 
+bool GuestArenaTryBeginHostWrite_nid_no_patch(void* pointer, std::size_t bytes) {
+#if defined(__APPLE__)
+    // No write-back flush here: the caller (the GPU driver importing the range) already holds the
+    // write watch the flush would take.
+    return GuestWriteWatch::GuestWriteWatchTryBeginHostWrite_nid_postfix(pointer, bytes);
+#else
+    return GuestArenaBeginHostWrite_nid_postfix(pointer, bytes);
+#endif
+}
+
 #ifdef _WIN32
 bool GuestArenaBeginHostImport_nid_no_patch(void* pointer, std::size_t bytes) {
     return WindowsMappings::Get().BeginHostWrite(reinterpret_cast<std::uintptr_t>(pointer), bytes, false);
