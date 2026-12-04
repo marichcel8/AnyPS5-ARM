@@ -120,6 +120,10 @@ struct MeshGrid {
 };
 std::optional<MeshGrid> MeshGridFor(const Context& context, std::uint32_t groups, std::uint32_t instances);
 MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshArgumentRules& rules);
+// Whether Draw splits a layered mesh draw into windows of at most maxMeshOutputLayers layers. A
+// mesh stage emulated as compute (no VK_EXT_mesh_shader, so the limit is zero) is never split:
+// its pass-through vertex stage writes each primitive's layer, so one pass draws every layer.
+bool MeshLayerWindows(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders);
 
 // Why DrawWithRecipe did not record from the recipe (the caller then runs Draw): the draw is not
 // recordable (no recorder, APS5_SYNC_DRAWS, APS5_DUMP_TARGETS), a resident target is gone from the
@@ -200,7 +204,7 @@ struct FragmentOutputLookups {
     std::uint64_t validated = 0;
 };
 FragmentOutputLookups ThreadFragmentOutputLookups();
-enum class AddressDrawReuse : std::uint8_t { Reused, Built, NotReadOnly, NotSpaceOnly, SnapshotOutside, PartialOverlap, SnapshotChanged, MovedBuffer, PatchedData, SpaceChanged, InUse, Revalidation, Count };
+enum class AddressDrawReuse : std::uint8_t { Reused, Built, NotReadOnly, NotSpaceOnly, SnapshotOutside, PartialOverlap, SnapshotChanged, MovedBuffer, SpaceChanged, InUse, Revalidation, Count };
 using AddressDrawReuseCounts = std::array<std::uint64_t, static_cast<std::size_t>(AddressDrawReuse::Count)>;
 AddressDrawReuseCounts AddressDrawReuseCounters();
 const char* AddressDrawReuseName(AddressDrawReuse outcome);

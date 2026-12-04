@@ -834,6 +834,11 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
 }
 
 int APS5_VABI fprintf_nid_postfix(FileStream* stream, const char* format, ...) {
+    const FileStreamOperation_nid_no_patch operation(stream);
+    if (stream && !operation.Open()) {
+        errno = 22;
+        return -1;
+    }
 #if APS5_SYSV_GUEST_ARGS
     APS5_GUEST_VA_START(args, format, 2, 0);
 #else

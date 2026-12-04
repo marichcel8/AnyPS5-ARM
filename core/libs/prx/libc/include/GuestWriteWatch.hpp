@@ -20,6 +20,7 @@ bool GuestWriteWatchHandleFault_nid_postfix(std::uintptr_t address);
 bool GuestWriteWatchClaimFault_nid_postfix(void* info, void* context);
 bool GuestWriteWatchCollect_nid_postfix(std::uintptr_t address, std::size_t bytes, void (*written)(void* context, std::uintptr_t begin, std::uintptr_t end), void* context);
 void GuestWriteWatchBeginHostWrite_nid_postfix(const void* pointer, std::size_t bytes);
+bool GuestWriteWatchTryBeginHostWrite_nid_postfix(const void* pointer, std::size_t bytes);
 void GuestWriteWatchEndHostWrite_nid_postfix(const void* pointer, std::size_t bytes);
 // macOS: lifts the watch's protection for a host import without recording a write, then re-arms the clean pages.
 void GuestWriteWatchOpenImport_nid_postfix(const void* pointer, std::size_t bytes);

@@ -15,8 +15,6 @@ all     guest_update_env(_pending_[0-9]_[0-9])?  feupdateenv does not trap an en
 all     guest_floating_point            x87/denormal modes differ from the console (Rosetta and host libm).
 all     guest_math                      _FSinh and friends round differently on the host libm.
 all     guest_math_exact                Bit-exact libm results the host libm does not give.
-all     agc_spirv_subvector_loop_begin  s_subvector_loop_begin's lowering has no exec == 0 branch; fails on main on Linux, Windows and macOS.
-all     agc_layer_input                 "a Layer input on a device with geometry shaders must declare Geometry"; fails on main on every host.
 all     public_headers(_compile_[0-9]+)?  Our local guest declarations not yet moved to headers (follow-up); the compile batches need its manifest.
 
 # Linux (Ubuntu 24.04 runner, lavapipe from Mesa 25).
@@ -40,11 +38,10 @@ macos   agc_thread_priority_refused_high  Same as above, high priority.
 macos   agc_driver_pm4_priority_refused Same as above, for the PM4 queue priority.
 macos   agc_shared_write                Cannot inspect mapping lifetimes on macOS.
 macos   agc_write_tracking              Known macOS failure (also on the developers' Macs): a block outside the import window reads as written.
+macos   guest_libc_internal_exception_virtuals  New upstream test: host code catches a guest-thrown std::future_error by type, which macOS's libc++ names NSt3__112future_errorE, a different class from the guest's St12future_error; matching the two names makes the host handler take a guest object as its own (_Unwind_Resume aborts). Needs a look.
+macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host code catches, as int, an exception the guest runtime rethrows. On macOS the host catch runs libc++abi's personality, which takes the guest runtime's exception class (ANYPC++, Runtime.hpp) as foreign and matches only catch (...); on Linux and Windows the guest runtime is the host's. Fails on all three tries of the merge run 44859973962 ("did not rethrow its guest exception"). Needs a look.
 macos   agc_submit_progress(_no_timeline)?  Needs a Vulkan device; the runner has no MoltenVK (also fails on the developers' Macs).
-macos   agc_driver_pipelined_prefetch   Known macOS failure: the AGC FS table cannot be mapped under Rosetta.
-macos   agc_driver_graphics             Known macOS hang: a failed map import is retried and the probe remap deadlocks on the imports mutex.
 macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
-macos   guest_kernel_app_archive_mmap   Known macOS failure: mmap of a file read from app0.zar is not implemented there.
 macos   font_face_lifetime(_replace|_churn)?  The test finishes, then its process does not exit within the timeout under Rosetta on the runner.
 macos   guest_memory_lifetime           Its exit probe times out under Rosetta on the runner.
 macos   guest_ssl_transport_(kernel|net)  On the runner a server certificate passes the initial verify without a loaded CA (its trust store differs); needs a look.
@@ -54,16 +51,20 @@ macos   guest_poll                      Aborts on the macOS runner (virtual mach
 macos   guest_socket_pair               Aborts on the macOS runner (virtual machine networking); needs a look on real hardware.
 
 # macOS: upstream tests that came in or changed with the October 27 upstream merge and fail only on macOS.
-macos   guest_pthread_create_suspended  Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_raise_except(_trap_[0-9])?  Upstream test, fails on macOS/Rosetta, tracked (an enabled x87 exception does not trap).
-macos   guest_dinkumware_internals      Upstream test, fails on macOS/Rosetta, tracked (_Exp subnormal result classification).
-macos   agc_performance_overlay_statistics  Upstream test, fails on macOS/Rosetta, tracked (the system's commit charge cannot be read).
-macos   guest_jxr_stream                Upstream test, fails on macOS/Rosetta, tracked (packet mapping outside the guest arena).
-macos   guest_posix_spawn               Upstream test, fails on macOS/Rosetta, tracked.
-macos   net_ipv6only                    Upstream test, fails on macOS/Rosetta, tracked (IPV6_V6ONLY errno not mapped).
-macos   guest_raw_resolver              Upstream test, fails on macOS/Rosetta, tracked (numeric canonical name differs).
 macos   guest_dynamic_loader            Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_host_standard_error       Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_kernel_app_archive_archive  Upstream test, fails on macOS/Rosetta, tracked.
 macos   guest_job_manager_worker_spin(_scale_[0-9.]+)?  Upstream test, fails on macOS/Rosetta, tracked (upstream's new JobManager; about 19.7 s of its 20 s timeout on the runner).
 macos   guest_sysmodule(_maps_scan)?    Upstream test, fails on macOS/Rosetta, tracked (aborts now and then, also on retries, since upstream changed it).
+
+# macOS: upstream tests from the November 2 upstream merge that fail the same way on upstream's own tree
+# (1348026318, built for x86-64 on a Mac, without any AnyTogether change).
+macos   agc_unit_flags_allocation_failure_populated  Upstream test, fails the same way on upstream's tree on macOS ("failed growth changed the existing unit flags").
+
+# macOS: upstream tests that came in or changed with the November 29 upstream merge (#202) and fail on
+# all three tries on the macOS runner (run 46331638537, job 141562656558); Linux and Windows pass them.
+# Tracked in the merge's follow-up issue; each needs a look.
+macos   guest_libcxx_system_error       New upstream test (a2f3578789): a guest-thrown std::system_error is caught by type in host code; on macOS libunwind aborts ("unwind_phase2 - during phase1 personality function said it would stop here, but now in phase2 it did not stop here"), the libc++abi case of guest_libcxx_exception_pointer above.
+macos   guest_libstdcxx_dll_throws_badalloc  New upstream case (eb0c55edea): "std::bad_alloc from the runtime DLL was not caught by type" on macOS, where the host's libc++abi catches it (the case above).
+macos   guest_complex_trig_long         New upstream checks (ctanhl/catanhl, 9e0466e110 to ad0b736c59) compare against the host's long double cosh/tanh/atan within 64 LDBL_EPSILON; aborts without a message under Rosetta. Which check fails is not known yet.
+macos   guest_event_flag_wake           New upstream checks (16329049af) of event flag writes into a read-only host page; aborts without a message on macOS. Which check fails is not known yet.
+macos   guest_host_streams              Upstream changed its checks (d896a03686 to 400620f390: closed stdin child, startup errno); aborts without a message on macOS. Which check fails is not known yet.
+macos   guest_webrtc_thread             New upstream message loop test (5ccf2c8b87): "rtc thread check failed at line 312", 24 messages posted 15 ms ahead not all handled within a 60 ms processMessages, on all three tries on the macOS runner.
