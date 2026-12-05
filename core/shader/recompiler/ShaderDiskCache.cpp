@@ -601,6 +601,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Value(result.instanceOffsetConflict);
     writer.Value(result.hostSubgroupSize);
     writer.Value(result.fullSubgroups);
+    writer.Value(result.windowSelects);
     for (const auto size : result.hostThreadgroup) writer.Value(size);
     writer.Value(result.functionLdsBuffer);
     writer.Value(result.meshWindowBuffer);
@@ -675,6 +676,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     reader.Value(result.instanceOffsetConflict);
     reader.Value(result.hostSubgroupSize);
     reader.Value(result.fullSubgroups);
+    reader.Value(result.windowSelects);
     for (auto& size : result.hostThreadgroup) reader.Value(size);
     reader.Value(result.functionLdsBuffer);
     reader.Value(result.meshWindowBuffer);

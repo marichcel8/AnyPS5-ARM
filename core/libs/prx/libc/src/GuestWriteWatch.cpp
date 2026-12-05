@@ -315,16 +315,25 @@ private:
     }
 
     void cut(std::uintptr_t begin, std::uintptr_t end) {
+        if (_links.empty()) return;
+        std::vector<decltype(_links)::iterator> hit;
+        for (auto it = _links.lower_bound(begin > _linkBytes ? begin - _linkBytes : 0); it != _links.end() && it->first < end; ++it) {
+            const auto bytes = it->second.end - it->first;
+            if (!(begin < it->first + bytes)) continue;
+            hit.push_back(it);
+            const auto [first, last] = _links.equal_range(it->second.partner);
+            for (auto mirror = first; mirror != last; ++mirror) {
+                if (mirror->second.end - mirror->first == bytes && mirror->second.partner == it->first) hit.push_back(mirror);
+            }
+        }
+        std::sort(hit.begin(), hit.end(), [](const auto& left, const auto& right) { return &*left < &*right; });
+        hit.erase(std::unique(hit.begin(), hit.end()), hit.end());
         std::vector<std::pair<std::uintptr_t, Link>> kept;
-        for (auto it = _links.begin(); it != _links.end();) {
+        for (const auto it : hit) {
             const auto from = it->first;
             const auto bytes = it->second.end - from;
             const auto partner = it->second.partner;
-            if (!(from < end && begin < from + bytes) && !(partner < end && begin < partner + bytes)) {
-                ++it;
-                continue;
-            }
-            it = _links.erase(it);
+            _links.erase(it);
             _linkVersion.fetch_add(1, std::memory_order_release);
             std::vector<std::pair<std::uintptr_t, std::uintptr_t>> pieces{{0, bytes}};
             for (const auto base : {from, partner}) {
@@ -1434,6 +1443,25 @@ public:
         protect(begin, end);
     }
 
+    void BeginOwnStore(std::uintptr_t begin, std::uintptr_t end) {
+        if (!_available || end <= begin) return;
+        begin = pageStart(begin);
+        end = pageEnd(end);
+        if (end <= begin) return;
+        const Lock lock(_lock, SiteHostWrites);
+        _ownStores.emplace_back(begin, end);
+    }
+
+    void EndOwnStore(std::uintptr_t begin, std::uintptr_t end) {
+        if (!_available || end <= begin) return;
+        begin = pageStart(begin);
+        end = pageEnd(end);
+        if (end <= begin) return;
+        const Lock lock(_lock, SiteHostWrites);
+        const auto found = std::find(_ownStores.begin(), _ownStores.end(), std::pair{begin, end});
+        if (found != _ownStores.end()) _ownStores.erase(found);
+    }
+
     int Protection(std::uintptr_t address, std::uintptr_t limit, std::uintptr_t* runEnd) {
         const auto page = pageStart(address);
         const Lock lock(_lock, SiteProtection);
@@ -1688,7 +1716,9 @@ private:
             std::size_t count = 1;
             if (_faultAhead > 1 && index >= 2 && writtenOpen(index - 1) && writtenOpen(index - 2)) {
                 const auto blockPages = static_cast<std::size_t>(((page | (FaultAheadBlock - 1)) + 1 - page) / _page);
-                const auto limit = std::min({_faultAhead, blockPages, pages.size() - index});
+                auto limit = std::min({_faultAhead, blockPages, pages.size() - index});
+                for (const auto& [ownBegin, ownEnd] : _ownStores)
+                    if (page >= ownBegin && page < ownEnd) limit = std::min(limit, static_cast<std::size_t>((ownEnd - page) / _page));
                 while (count < limit && (pages[index + count] & (Protected | ReadTrapped)) == Protected && (pages[index + count] & ProtectionMask) == protection) ++count;
             }
             if (::mprotect(reinterpret_cast<void*>(page), count * _page, protection) != 0) return false;
@@ -2123,6 +2153,7 @@ private:
     std::shared_ptr<const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>> _coverage;
     std::unordered_map<std::uintptr_t, std::unique_ptr<std::uint8_t[]>> _snapshots;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _ownStores;
     std::multimap<std::uintptr_t, std::uintptr_t> _traps;
     std::vector<Resolving> _resolving;
     std::vector<Resolving> _deferred;
@@ -2738,6 +2769,15 @@ void GuestWriteWatchHostWrites_nid_postfix(const void* pointer, std::size_t byte
 #endif
 }
 
+void GuestWriteWatchBeginOwnStore_nid_postfix(std::uintptr_t address, std::size_t bytes) {
+#if defined(__APPLE__)
+    Watch::Get().BeginOwnStore(address, address + bytes);
+#else
+    static_cast<void>(address);
+    static_cast<void>(bytes);
+#endif
+}
+
 bool GuestWriteWatchChainSignal_nid_postfix(int signal, void (*handler)(int)) {
 #if defined(__APPLE__)
     return Watch::Get().ChainSignal(signal, handler);
@@ -2745,6 +2785,15 @@ bool GuestWriteWatchChainSignal_nid_postfix(int signal, void (*handler)(int)) {
     static_cast<void>(signal);
     static_cast<void>(handler);
     return false;
+#endif
+}
+
+void GuestWriteWatchEndOwnStore_nid_postfix(std::uintptr_t address, std::size_t bytes) {
+#if defined(__APPLE__)
+    Watch::Get().EndOwnStore(address, address + bytes);
+#else
+    static_cast<void>(address);
+    static_cast<void>(bytes);
 #endif
 }
 

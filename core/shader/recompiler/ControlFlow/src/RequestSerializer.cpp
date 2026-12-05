@@ -985,7 +985,7 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     Writer writer(buffer);
     writer.WriteU32(0x41505335u);
     const bool forkFields = request.backend == ShaderBackendKind::Msl || request.target.subgroupStages != 0xffffffffu || request.target.meshAsCompute;
-    writer.WriteU32(forkFields ? ForkRequestVersion : 64u);
+    writer.WriteU32(forkFields ? ForkRequestVersion : 65u);
     writeShaderBinary(writer, request.shader);
     writeGuestContext(writer, request.context);
     writeSpirvTarget(writer, request.target);
@@ -1040,8 +1040,9 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     writer.WriteBool(request.target.fixedPushSlots);
     writer.WriteBool(request.target.spannedAnySubgroup);
     writer.WriteU32Span(request.context.splitState);
-    // Version 1000 (ForkRequestVersion, clear of the numbers upstream hands out) adds the fork's target fields (Metal request, subgroup stages, mesh as compute);
-    // a request without them is written as version 64, byte for byte as upstream writes it.
+    writer.WriteBool(request.target.windowSelects);
+    // Version 1000 (ForkRequestVersion, clear of the numbers upstream hands out) is upstream's version 65 layout plus the fork's target fields (Metal request, subgroup stages, mesh as compute);
+    // a request without them is written as version 65, byte for byte as upstream writes it.
     if (forkFields) {
         writer.WriteU32(request.target.subgroupStages);
         writer.WriteBool(request.target.meshAsCompute);
@@ -1057,7 +1058,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     Reader reader(decoded);
     if (reader.ReadU32() != 0x41505335u) throw std::runtime_error("invalid recompile request signature");
     const auto version = reader.ReadU32();
-    if (version < 1u || (version > 64u && version != ForkRequestVersion) || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
+    if (version < 1u || (version > 65u && version != ForkRequestVersion) || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
     DeserializedRequest result{};
     result.request.shader = readShaderBinary(reader, result.shaderCode, result.shaderHeader);
     result.request.context = readGuestContext(reader, result, version);
@@ -1137,6 +1138,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
         result.splitState = reader.ReadU32Vector();
         result.request.context.splitState = result.splitState;
     }
+    if (version >= 65u) result.request.target.windowSelects = reader.ReadBool();
     if (version == ForkRequestVersion) {
         result.request.target.subgroupStages = reader.ReadU32();
         result.request.target.meshAsCompute = reader.ReadBool();
