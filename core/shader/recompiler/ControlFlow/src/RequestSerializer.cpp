@@ -985,7 +985,7 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     Writer writer(buffer);
     writer.WriteU32(0x41505335u);
     const bool forkFields = request.backend == ShaderBackendKind::Msl || request.target.subgroupStages != 0xffffffffu || request.target.meshAsCompute;
-    writer.WriteU32(forkFields ? ForkRequestVersion : 65u);
+    writer.WriteU32(forkFields ? ForkRequestVersion : 66u);
     writeShaderBinary(writer, request.shader);
     writeGuestContext(writer, request.context);
     writeSpirvTarget(writer, request.target);
@@ -1041,8 +1041,19 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     writer.WriteBool(request.target.spannedAnySubgroup);
     writer.WriteU32Span(request.context.splitState);
     writer.WriteBool(request.target.windowSelects);
-    // Version 1000 (ForkRequestVersion, clear of the numbers upstream hands out) is upstream's version 65 layout plus the fork's target fields (Metal request, subgroup stages, mesh as compute);
-    // a request without them is written as version 65, byte for byte as upstream writes it.
+    writer.WriteBool(request.context.convertedSamples);
+    writer.WriteBool(request.context.layerRowSamples);
+    writer.WriteBool(request.target.robustBufferAccess2);
+    writer.WriteBool(request.target.exactRobustLoads);
+    writer.WriteBool(request.target.waveLdsMemoryBarriers);
+    writer.WriteBool(request.target.deviceScopeLdsMemoryBarriers);
+    writer.WriteBool(request.target.ldsLockFences);
+    writer.WriteBool(request.target.deviceAtomicWorkgroupMemoryBarriers);
+    writer.WriteBool(request.target.meshWindowBuffer);
+    writer.WriteBool(request.target.float16HostNans);
+    writer.WriteBool(request.target.meshInlineFunctions);
+    // Version 1000 (ForkRequestVersion, clear of the numbers upstream hands out) is upstream's version 66 layout plus the fork's target fields (Metal request, subgroup stages, mesh as compute);
+    // a request without them is written as version 66, byte for byte as upstream writes it.
     if (forkFields) {
         writer.WriteU32(request.target.subgroupStages);
         writer.WriteBool(request.target.meshAsCompute);
@@ -1058,7 +1069,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     Reader reader(decoded);
     if (reader.ReadU32() != 0x41505335u) throw std::runtime_error("invalid recompile request signature");
     const auto version = reader.ReadU32();
-    if (version < 1u || (version > 65u && version != ForkRequestVersion) || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
+    if (version < 1u || (version > 66u && version != ForkRequestVersion) || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
     DeserializedRequest result{};
     result.request.shader = readShaderBinary(reader, result.shaderCode, result.shaderHeader);
     result.request.context = readGuestContext(reader, result, version);
@@ -1139,6 +1150,19 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
         result.request.context.splitState = result.splitState;
     }
     if (version >= 65u) result.request.target.windowSelects = reader.ReadBool();
+    if (version >= 66u) {
+        result.request.context.convertedSamples = reader.ReadBool();
+        result.request.context.layerRowSamples = reader.ReadBool();
+        result.request.target.robustBufferAccess2 = reader.ReadBool();
+        result.request.target.exactRobustLoads = reader.ReadBool();
+        result.request.target.waveLdsMemoryBarriers = reader.ReadBool();
+        result.request.target.deviceScopeLdsMemoryBarriers = reader.ReadBool();
+        result.request.target.ldsLockFences = reader.ReadBool();
+        result.request.target.deviceAtomicWorkgroupMemoryBarriers = reader.ReadBool();
+        result.request.target.meshWindowBuffer = reader.ReadBool();
+        result.request.target.float16HostNans = reader.ReadBool();
+        result.request.target.meshInlineFunctions = reader.ReadBool();
+    }
     if (version == ForkRequestVersion) {
         result.request.target.subgroupStages = reader.ReadU32();
         result.request.target.meshAsCompute = reader.ReadBool();

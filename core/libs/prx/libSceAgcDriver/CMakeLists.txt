@@ -585,8 +585,10 @@ set(agcDriverVulkanSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineJournal.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/RuntimeSwitches.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Resources.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/CommandCheckpoints.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/DeferredDestruction.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MemoryAccounting.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MemoryBudget.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PlaceholderImages.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Recorder.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ParallelCompare.cpp
@@ -882,6 +884,11 @@ endforeach()
 
 set(ANYPS5_AGC_EXECUTION_TESTS "" CACHE STRING "tests/execution sources to build, by file name without extension; the others build a stub that reports a skip. Empty builds all")
 
+if(ANYPS5_AGC_EXECUTION_TESTS)
+    add_subdirectory(tests)
+    set_source_files_properties(tests/ExecutionTestNotBuilt.cpp PROPERTIES HEADER_FILE_ONLY ON)
+endif()
+set(agcExecutionPchTarget)
 file(GLOB agcExecutionTestSources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/execution/*.cpp)
 set(agcExecutionTests)
 set(agcMetalExpectedFailExecutionTests agc_driver_image_converted_unorm agc_driver_interpolation_modes agc_driver_mix_precision)
@@ -897,19 +904,25 @@ foreach(agcExecutionTestSource IN LISTS agcExecutionTestSources)
     endif()
     if(ANYPS5_AGC_EXECUTION_TESTS AND NOT agcExecutionTestName IN_LIST ANYPS5_AGC_EXECUTION_TESTS)
         set(agcExecutionTestSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/ExecutionTestNotBuilt.cpp)
+        set(agcExecutionTestObjects $<TARGET_OBJECTS:agc_execution_test_not_built>)
     elseif(ANYPS5_GPU_BACKEND STREQUAL "Metal")
+        set(agcExecutionTestObjects)
         file(READ ${agcExecutionTestSource} agcExecutionTestText)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${agcExecutionTestSource})
         if(agcExecutionTestName IN_LIST agcMetalUnbuiltExecutionTests)
             set(agcExecutionTestSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/ExecutionTestNotBuilt.cpp)
+            set(agcExecutionTestObjects $<TARGET_OBJECTS:agc_execution_test_not_built>)
         endif()
         if(agcExecutionTestText MATCHES "GetContext|graphicsContext|Graphics::Context|Graphics::Buffer|CommandBatch|DecodeColorBuffer|StorageTexture::Find|FlushAllPending|QueryBda|HostImport|SharedResourceCache|SetImportWatch|ImportWatch|CachedTextures|ClearDepthSurfaces|DepthSurfaceView|PixelEarlyZ|TextureDetiler|\\.Keep\\(|VulkanDeviceTestAccess|BufferPool|SurfaceForTarget|PipelineLibrary|KeyWaitCounts|DccKeyWritersPending|IndirectDrawCounts|DrawPassTotals|CompareSpans|CompareHelpers|CmaskBytes|Recorder::(Reap|NoteLabel|AfterRecordedWork)|recorder(\\.|->)(Reap|NoteLabel|AfterRecordedWork)|FindF16x2Math|vk[A-Z][A-Za-z]+\\(")
             set(agcExecutionTestSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/ExecutionTestNotBuilt.cpp)
+            set(agcExecutionTestObjects $<TARGET_OBJECTS:agc_execution_test_not_built>)
         endif()
+    else()
+        set(agcExecutionTestObjects)
     endif()
     string(REGEX REPLACE "([a-z0-9])([A-Z])" "\\1_\\2" agcExecutionTestName "${agcExecutionTestName}")
     string(TOLOWER "agc_driver_${agcExecutionTestName}_tests" agcExecutionTest)
-    add_test_executable(${agcExecutionTest} EXCLUDE_FROM_ALL ${agcExecutionTestSource})
+    add_test_executable(${agcExecutionTest} EXCLUDE_FROM_ALL ${agcExecutionTestSource} ${agcExecutionTestObjects})
     target_include_directories(${agcExecutionTest} PRIVATE
             ${LIBS_INCLUDE_DIR}
             $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>
@@ -925,13 +938,15 @@ foreach(agcExecutionTestSource IN LISTS agcExecutionTestSources)
         target_compile_options(${agcExecutionTest} PRIVATE
                 -include ${CMAKE_CURRENT_SOURCE_DIR}/tests/execution/TestEnvironment.hpp)
     endif()
-    if(agcExecutionTests)
-        list(GET agcExecutionTests 0 agcExecutionPchTarget)
-        target_precompile_headers(${agcExecutionTest} REUSE_FROM ${agcExecutionPchTarget})
-    else()
-        target_precompile_headers(${agcExecutionTest} PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/execution/VulkanTestDevice.hpp
-                <array> <iostream> <span> <string> <vector>)
+    if(NOT agcExecutionTestObjects)
+        if(agcExecutionPchTarget)
+            target_precompile_headers(${agcExecutionTest} REUSE_FROM ${agcExecutionPchTarget})
+        else()
+            set(agcExecutionPchTarget ${agcExecutionTest})
+            target_precompile_headers(${agcExecutionTest} PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/execution/VulkanTestDevice.hpp
+                    <array> <iostream> <span> <string> <vector>)
+        endif()
     endif()
     if(CMAKE_CXX_COMPILER_LAUNCHER MATCHES "ccache")
         set_target_properties(${agcExecutionTest} PROPERTIES CXX_COMPILER_LAUNCHER

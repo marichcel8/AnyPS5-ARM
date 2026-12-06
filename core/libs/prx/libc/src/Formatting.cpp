@@ -19,6 +19,7 @@
 #include "prx/libc/include/General.hpp"
 #include "SceTypes.hpp"
 #include "prx/libc/include/FileStream.hpp"
+#include "prx/libc/include/HostErrno.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
 
@@ -51,11 +52,19 @@ void ReportConstraint(const char* message) {
 #if !APS5_SYSV_GUEST_ARGS
 bool RequiresGuestFormatting(const char* format) {
     if (format == nullptr) return false;
+    bool numbered = false;
+    bool unnumbered = false;
     while ((format = std::strchr(format, '%')) != nullptr) {
         ++format;
         if (*format == '%') { ++format; continue; }
         bool precision = false;
-        while (*format && std::strchr("-+ #00123456789.*$", *format)) precision |= *format++ == '.';
+        int positions = 0;
+        int stars = 0;
+        for (; *format && std::strchr("-+ #00123456789.*$", *format); ++format) {
+            precision |= *format == '.';
+            positions += *format == '$';
+            stars += *format == '*';
+        }
         if (*format == 'S' || *format == 'C' || *format == 'p' ||
             (*format == 'l' && (format[1] == 's' || format[1] == 'c' || format[1] == 'p'))) return true;
         const char* lengthStart = format;
@@ -66,9 +75,11 @@ bool RequiresGuestFormatting(const char* format) {
         if (*format && std::strchr("aAeEfFgG", *format)) return true;
         if (*format == 'n') return true;
         if (precision && *format == 's') return true;
+        numbered |= positions > stars;
+        unnumbered |= positions <= stars || !*format;
         if (*format) ++format;
     }
-    return false;
+    return numbered && !unnumbered;
 }
 
 int FormatBounded(char* buffer, std::size_t size, const char* format, std::va_list arguments) {
@@ -259,6 +270,18 @@ int HostFscanf(std::FILE* stream, const char* format, ...) {
     return result;
 }
 
+constexpr int UntouchedErrno = -1;
+
+template <typename TRead>
+int ReadHost(TRead read) {
+    struct Translation {
+        const int previous = errno;
+        Translation() { errno = UntouchedErrno; }
+        ~Translation() { errno = errno == UntouchedErrno ? previous : errno == 0 ? 0 : GuestErrnoFromHost_nid_no_patch(errno); }
+    } translation;
+    return read();
+}
+
 enum class HexPrefix { Valid, InputFailure, MatchingFailure };
 
 HexPrefix CheckHexPrefix(const char* field, unsigned long width, bool floating) {
@@ -333,7 +356,7 @@ public:
     explicit StreamSource(std::FILE* native) : file(native) {}
 
     int Peek() const {
-        const int next = std::fgetc(file);
+        const int next = ReadHost([this] { return std::fgetc(file); });
         if (next != EOF) std::ungetc(next, file);
         return next;
     }
@@ -358,7 +381,7 @@ public:
         unsigned long read = 0;
         const auto next = [&]() -> int {
             if (read >= sizeof(ahead) || read >= limit) return EOF;
-            const int byte = std::fgetc(file);
+            const int byte = ReadHost([this] { return std::fgetc(file); });
             if (byte != EOF) ahead[read++] = static_cast<char>(byte);
             return byte;
         };
@@ -386,7 +409,7 @@ public:
     }
 
     int Scan(const char* directive, bool suppress, void* target, int* count) const {
-        return suppress ? HostFscanf(file, directive, count) : HostFscanf(file, directive, target, count);
+        return ReadHost([&] { return suppress ? HostFscanf(file, directive, count) : HostFscanf(file, directive, target, count); });
     }
 
 #ifdef __APPLE__
@@ -805,6 +828,15 @@ int APS5_VABI vasprintf_nid_postfix(char** destination, const char* format, VaLi
     }
 }
 
+static int WriteFormatted(const std::string& text, int count, std::FILE* native) {
+    const int previousError = errno;
+    errno = 0;
+    const bool written = std::fwrite(text.data(), 1, static_cast<size_t>(count), native) == static_cast<size_t>(count);
+    const int nativeError = errno;
+    errno = nativeError != 0 ? GuestErrnoFromHost_nid_no_patch(nativeError) : previousError;
+    return written ? count : -1;
+}
+
 int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaList* args) {
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
@@ -814,19 +846,21 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
 #if APS5_SYSV_GUEST_ARGS
     std::string buffer;
     const int count = LibcDetail::FormatWindows(nullptr, 0, format, args, &buffer);
-    const int result = std::fwrite(buffer.data(), 1, static_cast<size_t>(count), native) ==
-        static_cast<size_t>(count) ? count : -1;
+    const int result = WriteFormatted(buffer, count, native);
 #else
     if (RequiresGuestFormatting(format)) {
         std::string buffer;
         const int count = LibcDetail::FormatWindows(nullptr, 0, format, args, &buffer);
-        const int result = std::fwrite(buffer.data(), 1, static_cast<size_t>(count), native) == static_cast<size_t>(count) ? count : -1;
+        const int result = WriteFormatted(buffer, count, native);
         stream->SyncStatus();
         return result;
     }
     std::va_list copy;
     va_copy(copy, *reinterpret_cast<std::va_list*>(args));
+    const int previousError = errno;
+    errno = 0;
     const int result = std::vfprintf(native, format, copy);
+    errno = errno != 0 ? GuestErrnoFromHost_nid_no_patch(errno) : previousError;
     va_end(copy);
 #endif
     stream->SyncStatus();
@@ -878,14 +912,14 @@ int APS5_VABI fscanf_nid_postfix(FileStream* stream, const char* format, ...) {
         LibcDetail::FormatArguments arguments(reinterpret_cast<VaList*>(args));
         result = ScanSource(StreamSource(native), format, false, [&] { return arguments.Next<void*>(); }, [] { return 0u; });
     } else {
-        result = LibcDetail::ScanFileWindows_nid_no_patch(native, format, args);
+        result = ReadHost([&] { return LibcDetail::ScanFileWindows_nid_no_patch(native, format, args); });
     }
     APS5_GUEST_VA_END(args);
 #else
     std::va_list args;
     va_start(args, format);
     const int result = HasGuestWideScan(format) ? ScanSource(StreamSource(native), format, false, [&] { return va_arg(args, void*); }, [] { return 0u; })
-                                                : HostVfscanf(native, format, args);
+                                                : ReadHost([&] { return HostVfscanf(native, format, args); });
     va_end(args);
 #endif
     stream->SyncStatus();
@@ -1130,7 +1164,7 @@ static int WriteSecure(FileStream* stream, const char* format, const void* args)
     } catch (const LibcDetail::FormatConstraintViolation&) {
         return -1;
     }
-    const int result = std::fwrite(text.data(), 1, static_cast<size_t>(count), native) == static_cast<size_t>(count) ? count : -1;
+    const int result = WriteFormatted(text, count, native);
     stream->SyncStatus();
     return result;
 }
@@ -1271,11 +1305,11 @@ int APS5_VABI vfscanf_nid_postfix(FileStream* stream, const char* format, VaList
         result = ScanSource(StreamSource(native), format, false, [&] { return arguments.Next<void*>(); }, [] { return 0u; });
     } else {
 #if APS5_SYSV_GUEST_ARGS
-        result = LibcDetail::ScanFileWindows_nid_no_patch(native, format, args);
+        result = ReadHost([&] { return LibcDetail::ScanFileWindows_nid_no_patch(native, format, args); });
 #else
         std::va_list copy;
         va_copy(copy, *reinterpret_cast<std::va_list*>(args));
-        result = HostVfscanf(native, format, copy);
+        result = ReadHost([&] { return HostVfscanf(native, format, copy); });
         va_end(copy);
 #endif
     }

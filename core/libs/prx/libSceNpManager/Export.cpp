@@ -119,8 +119,9 @@ std::mutex reachabilityMutex;
 NpReachabilityStateCallback reachabilityCallback = nullptr;
 void* reachabilityUserdata = nullptr;
 bool reachabilityPending = false;
+enum class RequestKind { Sync, Async };
 std::mutex requestMutex;
-std::unordered_set<int> liveRequests;
+std::map<int, RequestKind> liveRequests;
 std::unordered_map<int, int> requestResults;
 
 std::optional<Online::Wire::Account> SignedInAccount() {
@@ -166,11 +167,11 @@ bool SameOnlineId(const NpOnlineId& onlineId, const std::string& ours) {
     return theirs == ours;
 }
 
-int AddRequest() {
+int AddRequest(RequestKind kind) {
     std::lock_guard lock(requestMutex);
     if (liveRequests.size() >= NP_MAX_LIVE_REQUESTS) return SCE_NP_ERROR_REQUEST_MAX;
     for (int reqId = NP_FIRST_REQUEST_ID; reqId <= NP_LAST_REQUEST_ID; ++reqId) {
-        if (liveRequests.insert(reqId).second) return reqId;
+        if (liveRequests.emplace(reqId, kind).second) return reqId;
     }
     return SCE_NP_ERROR_REQUEST_MAX;
 }
@@ -1104,12 +1105,12 @@ int APS5_VABI sceNpCreateAsyncRequest(const NpCreateAsyncRequestParameter* param
     errno = savedErrno;
     if (!copied) return call.Return(SCE_NP_ERROR_INVALID_ARGUMENT);
     if (size != NP_ASYNC_REQUEST_PARAMETER_SIZE) return call.Return(SCE_NP_ERROR_INVALID_SIZE);
-    return call.Return(AddRequest());
+    return call.Return(AddRequest(RequestKind::Async));
 }
 
 int APS5_VABI sceNpCreateRequest(void) {
     Online::Call call("libSceNpManager", __func__);
-    return call.Return(AddRequest());
+    return call.Return(AddRequest(RequestKind::Sync));
 }
 
 int APS5_VABI sceNpDeleteRequest(int req_id) {
@@ -1315,7 +1316,9 @@ int APS5_VABI sceNpPollAsync(int req_id, int* result) {
     int value = SCE_NP_ERROR_SIGNED_OUT;
     {
         std::lock_guard lock(requestMutex);
-        if (!liveRequests.count(req_id)) return call.Return(SCE_NP_ERROR_REQUEST_NOT_FOUND);
+        const auto live = liveRequests.find(req_id);
+        if (live == liveRequests.end()) return call.Return(SCE_NP_ERROR_REQUEST_NOT_FOUND);
+        if (live->second != RequestKind::Async) return call.Return(SCE_NP_ERROR_INVALID_ID);
         const auto found = requestResults.find(req_id);
         if (found != requestResults.end()) value = found->second;
     }
@@ -1326,7 +1329,9 @@ int APS5_VABI sceNpPollAsync(int req_id, int* result) {
 int APS5_VABI sceNpWaitAsync(int req_id, int* result) {
     if (!result || req_id <= 0) return SCE_NP_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(requestMutex);
-    if (!liveRequests.count(req_id)) return SCE_NP_ERROR_REQUEST_NOT_FOUND;
+    const auto it = liveRequests.find(req_id);
+    if (it == liveRequests.end()) return SCE_NP_ERROR_REQUEST_NOT_FOUND;
+    if (it->second != RequestKind::Async) return SCE_NP_ERROR_INVALID_ID;
     constexpr int val = SCE_NP_ERROR_SIGNED_OUT;
     if (!CopyGuestOut(result, &val, sizeof(val))) return SCE_NP_ERROR_INVALID_ARGUMENT;
     return 0;
