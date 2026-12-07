@@ -183,6 +183,10 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
     }
     timing.Mark("following_frame_wait");
     try {
+        if (const auto bindless = device.Load(); bindless != nullptr && bindless->Window() == window.context && bindless->TextureServiceRunning()) {
+            bindless->BindlessPresentWait();
+            timing.Mark("bindless_wait");
+        }
         bool submitted = false;
         bool presentable = false;
         bool trailing = false;
