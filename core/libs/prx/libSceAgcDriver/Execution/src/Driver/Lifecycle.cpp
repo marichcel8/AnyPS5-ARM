@@ -354,10 +354,21 @@ void Driver::WaitIdle() {
         rethrowFailure();
         checkStopping();
     }
+    std::exception_ptr waitFailure;
     const auto localDevice = device.Load();
-    if (localDevice) {
+    {
         std::lock_guard gpuLock(GuestMemory::GpuMutex());
-        localDevice->WaitIdle();
+        if (localDevice) {
+            try {
+                localDevice->WaitIdle();
+            } catch (...) {
+                waitFailure = std::current_exception();
+            }
+        }
+    }
+    if (waitFailure != nullptr) {
+        ReportFailure(waitFailure);
+        std::rethrow_exception(waitFailure);
     }
     if (localDevice) localDevice->SettleCompletions();
 }
@@ -398,6 +409,23 @@ bool Driver::WaitIdleUnlessTitleWaitsFor(std::chrono::milliseconds timeout) {
     return idle();
 }
 
+bool Driver::WaitSubmissionPacedFor(std::chrono::milliseconds timeout) {
+    require(!onWorkerThread(), "worker cannot wait for itself");
+    std::unique_lock lock(mutex);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto paced = [&] {
+        if (failure != nullptr || stopping) return true;
+        return submissionPaced();
+    };
+    ++idleWaiters;
+    bool done = paced();
+    while (!done && std::chrono::steady_clock::now() < deadline) done = changed.wait_for(lock, std::chrono::milliseconds(1), paced);
+    --idleWaiters;
+    rethrowFailure();
+    checkStopping();
+    return done;
+}
+
 bool Driver::WaitSettledFor(std::chrono::milliseconds timeout) {
     require(!onWorkerThread(), "worker cannot wait for itself");
     std::unique_lock lock(mutex);
@@ -417,6 +445,24 @@ bool Driver::WaitSettledFor(std::chrono::milliseconds timeout) {
     rethrowFailure();
     checkStopping();
     return done;
+}
+
+bool Driver::WaitSettledAtReleasedRewindFor(std::uint32_t queue, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+        {
+            std::lock_guard lock(mutex);
+            rethrowFailure();
+            checkStopping();
+            captureHold.store(true, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if (parkedOnTitle(queue)) return true;
+            captureHold.store(false, std::memory_order_relaxed);
+        }
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (queue == 0 && completionsPending()) reapCompletionLabels();
+        PollSleep();
+    }
 }
 
 bool Driver::SettledHeld() {
@@ -467,6 +513,11 @@ void Driver::WaitForPipelineJournal() {
 std::pair<std::uint64_t, std::uint64_t> Driver::SerialProgress() {
     std::lock_guard lock(mutex);
     return {accepted, completed};
+}
+
+std::pair<std::uint64_t, std::uint64_t> Driver::WorkProgress() {
+    std::lock_guard lock(mutex);
+    return {completed + completedOutOfOrder.size(), packetsDone.load(std::memory_order_relaxed)};
 }
 
 void Driver::CheckFailure() {

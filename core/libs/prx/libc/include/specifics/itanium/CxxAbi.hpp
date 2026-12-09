@@ -23,8 +23,8 @@ public:
         __contained_virtual_mask = 1,
         __contained_public_mask = 2,
         __contained_mask = 4,
-        __contained_private = 4,
-        __contained_public = 6,
+        __contained_private = __contained_mask,
+        __contained_public = __contained_mask | __contained_public_mask,
     };
     struct __upcast_result;
     struct __dyncast_result;

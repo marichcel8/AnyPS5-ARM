@@ -379,6 +379,30 @@ void CheckHot() {
     Require(region.Collect() == std::set<std::size_t>({0}), "a guest store restoring the bytes a hot page had before a host store is not reported");
 }
 
+void CheckHostPartialHot() {
+    Region region(3);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(GuestWriteWatchProtect_nid_postfix(region.base + 2 * region.page, region.page, PROT_READ) == 0, "cannot take write access from the last page");
+    Require(region.Collect() == All(3), "a new range is not reported in full");
+    Require(region.Collect().empty(), "an untouched range reports writes");
+    GuestWriteWatchBeginHostWrite_nid_postfix(region.base, region.bytes);
+    Require((KernelProtection(region.base) & PROT_WRITE) != 0, "a partial host write did not open its writable pages");
+    GuestWriteWatchHostWrites_nid_postfix(region.base, 2 * region.page);
+    Require((KernelProtection(region.base) & PROT_WRITE) != 0, "HostWrites protected a page inside an open host write");
+    for (int round = 0; round < 300; ++round) {
+        Require(region.Collect().empty(), "an unchanged page under a partial host write is reported");
+        Require((KernelProtection(region.base) & PROT_WRITE) != 0, "a collection re-armed a page inside an open host write");
+    }
+    region.base[region.page + 5] = 9;
+    Require(region.Collect() == std::set<std::size_t>({1}), "a store under a partial host write is not reported");
+    GuestWriteWatchEndHostWrite_nid_postfix(region.base, region.bytes);
+    Require(region.Collect() == std::set<std::size_t>({1}), "a store under a partial host write is not reported after it ends");
+    for (int round = 0; round < 300; ++round) region.Collect();
+    Require((KernelProtection(region.base) & PROT_WRITE) == 0, "a page opened by a partial host write is never re-armed after it ends");
+    region.base[7] = 3;
+    Require(region.Collect() == std::set<std::size_t>({0}), "a store after a partial host write ends is not reported");
+}
+
 std::uint8_t* g_chainPage = nullptr;
 std::size_t g_chainBytes = 0;
 volatile int g_chainCalls = 0;
@@ -677,6 +701,48 @@ void CheckReadTrapHolder() {
     ::alarm(0);
 }
 
+void CheckReadTrapUntrapped() {
+    ::alarm(20);
+    Region region(4);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    static_cast<void>(region.Collect());
+    Require(GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveHeldTrap), "cannot set the read trap resolver");
+    Traps().fill = 0x3c;
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(1), region.page), "cannot set a read trap");
+
+    std::unique_lock gate(holderLock);
+    Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page), "an untrapped access was granted over a trapped page");
+    for (;;) {
+        {
+            const std::lock_guard lock(Traps().mutex);
+            if (!Traps().calls.empty()) break;
+        }
+        std::this_thread::yield();
+    }
+    Require(TakeTrapCalls().size() == 1 && PageProtection(region.base + region.page) == PROT_NONE, "a refused untrapped access did not queue the trap's resolution");
+    Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + 2 * region.page, 2 * region.page), "an untrapped access was refused over pages no trap covers");
+    Require(!GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page under an untrapped access was trapped");
+    GuestWriteWatchBeginHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    region.base[3 * region.page] = 0x11;
+    GuestWriteWatchEndHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    Require(TakeTrapCalls().empty(), "a host write under an untrapped access ran the resolver");
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page was not trapped after its untrapped access ended");
+    GuestWriteWatchReleaseReads_nid_postfix(region.Address(3), region.page);
+
+    Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + region.page, region.page), "an untrapped access was granted over a trap being resolved");
+    gate.unlock();
+    while (!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page)) std::this_thread::yield();
+    Require(region.base[region.page] == 0x3c && TakeTrapCalls().empty(), "the trap was not resolved exactly once");
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base, 2 * region.page);
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(0), region.page), "a page was not trapped after its untrapped access ended");
+    Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, region.page), "an untrapped access was granted over a trapped page");
+    while (!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, region.page)) std::this_thread::yield();
+    Require(region.base[0] == 0x3c && TakeTrapCalls().size() == 1, "a refused untrapped access was granted before its trap was resolved");
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base, region.page);
+    ::alarm(0);
+}
+
 void CheckReadTrapThreads() {
     ::alarm(20);
     constexpr std::size_t Threads = 4;
@@ -959,7 +1025,7 @@ void CheckFaultAhead(bool enabled) {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-fault, read-trap-late or read-trap-fault-bound");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late or read-trap-fault-bound");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -974,6 +1040,7 @@ int main(int argc, char** argv) {
         else if (mode == "overlaps") CheckOverlaps();
         else if (mode == "threads") CheckThreads();
         else if (mode == "hot") CheckHot();
+        else if (mode == "host-partial-hot") CheckHostPartialHot();
         else if (mode == "chain") CheckChain();
         else if (mode == "fatal") CheckFatal();
         else if (mode == "raised") CheckRaisedSignals();
@@ -982,6 +1049,7 @@ int main(int argc, char** argv) {
         else if (mode == "read-trap") CheckReadTrap();
         else if (mode == "read-trap-threads") CheckReadTrapThreads();
         else if (mode == "read-trap-holder") CheckReadTrapHolder();
+        else if (mode == "read-trap-untrapped") CheckReadTrapUntrapped();
         else if (mode == "read-trap-fault") CheckReadTrapFaults();
         else if (mode == "read-trap-late") CheckReadTrapLateFaults();
         else if (mode == "read-trap-fault-bound") CheckReadTrapFaultBound();
